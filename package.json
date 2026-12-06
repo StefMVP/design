@@ -1,0 +1,22 @@
+{
+  "name": "design-cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "design": "./bin/design"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "bun test",
+    "lint:self": "./bin/design lint readme README.md --strict-public"
+  },
+  "dependencies": {
+    "playwright-core": "^1.52.0",
+    "zod": "^3.24.4"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.2.15",
+    "typescript": "^5.8.3"
+  }
+}

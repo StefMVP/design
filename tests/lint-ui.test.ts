@@ -1,0 +1,190 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { z } from "zod";
+import { FindingSchema } from "../src/schemas.ts";
+
+const BIN = resolve(import.meta.dir, "..", "bin", "design");
+
+const UiJsonOutputSchema = z.object({
+  target: z.string(),
+  profile: z.string(),
+  strict_public: z.boolean(),
+  findings: z.array(FindingSchema),
+});
+
+async function runCli(args: readonly string[], cwd: string): Promise<{ code: number; stdout: string; stderr: string }> {
+  const proc = Bun.spawn([BIN, ...args], {
+    cwd,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [stdout, stderr, code] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ]);
+  return { code, stdout, stderr };
+}
+
+let tmpDir = "";
+let badHtml = "";
+let cleanHtml = "";
+
+beforeAll(() => {
+  tmpDir = mkdtempSync(join(tmpdir(), "design-ui-test-"));
+  badHtml = join(tmpDir, "bad-ui.html");
+  cleanHtml = join(tmpDir, "clean-ui.html");
+
+  writeFileSync(
+    badHtml,
+    `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<style>
+  body { margin: 0; font-family: sans-serif; background: #ffffff; color: #161614; }
+  header {
+    height: 150px;
+    background-image: url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==");
+  }
+  .giant { font-size: 44px; }
+  .eyebrow-txt { text-transform: uppercase; letter-spacing: 1.5px; font-size: 11px; }
+  .low-contrast { color: #cccccc; background: #ffffff; font-size: 14px; }
+  .kpi-row { display: flex; gap: 12px; width: 900px; }
+  .kpi-card { width: 200px; height: 80px; border: 1px solid #cbd5e1; border-radius: 8px; padding: 8px; }
+  .actions { display: flex; gap: 8px; width: 420px; }
+  .actions button:first-child { width: 320px; }
+  .actions button:last-child { width: 60px; }
+  .hues span:nth-child(1) { color: #dc2626; }
+  .hues span:nth-child(2) { color: #16a34a; }
+  .hues span:nth-child(3) { color: #2563eb; }
+  .hues span:nth-child(4) { color: #9333ea; }
+  .wide-overflow { width: 1900px; height: 10px; }
+</style>
+</head>
+<body>
+  <header>
+    <div class="eyebrow-txt">SYSTEM OVERVIEW</div>
+    <h1 class="giant">Huge Display Title</h1>
+  </header>
+  <main>
+    <h2>Run 550e8400-e29b-41d4-a716-446655440000</h2>
+    <p>Bars show latency against the weekly budget.</p>
+    <p class="low-contrast">Weak contrast unreadable caption</p>
+    <div class="middot-line">host1 · 12ms · ok · region-a</div>
+    <div class="pipe-line">host1 | 12ms | ok | region-a</div>
+    <div class="kpi-row">
+      <div class="kpi-card">Errors 12</div>
+      <div class="kpi-card">Warnings 4</div>
+      <div class="kpi-card">Files 98</div>
+      <div class="kpi-card">Latency 14ms</div>
+    </div>
+    <div class="ui-kpi-value">42.5</div>
+    <div class="actions">
+      <button type="button">Approve All Changes Now</button>
+      <button type="button">No</button>
+    </div>
+    <article class="card">
+      <span class="badge">A</span>
+      <span class="badge">B</span>
+      <span class="badge">C</span>
+      <span class="badge">D</span>
+    </article>
+    <div class="hues">
+      <span>Red</span><span>Green</span><span>Blue</span><span>Purple</span>
+    </div>
+    <img src="nonexistent-image.png" alt="missing" width="40" height="40" />
+    <div class="wide-overflow"></div>
+  </main>
+  <script>console.error("intentional console failure");</script>
+</body>
+</html>`,
+    "utf8",
+  );
+
+  writeFileSync(
+    cleanHtml,
+    `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, sans-serif; background: #f8f7f3; color: #161614; font-size: 14px; }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 16px 24px; }
+  header { display: flex; align-items: center; justify-content: space-between; height: 56px; border-bottom: 1px solid #d4d0c5; }
+  header h1 { margin: 0; font-size: 20px; font-weight: 600; }
+  .strip { display: flex; gap: 16px; padding: 10px 0; color: #3d3b36; font-variant-numeric: tabular-nums; }
+  .ui-kpi-value { font-variant-numeric: tabular-nums; font-weight: 600; color: #161614; }
+  .actions { display: flex; gap: 8px; margin-top: 12px; }
+  .actions button { width: 120px; padding: 6px 12px; border: 1px solid #1d4ed8; background: #1d4ed8; color: #ffffff; border-radius: 6px; }
+  .actions button.sec { background: #ffffff; color: #161614; border-color: #9ca3af; }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>Build Check Status</h1>
+      <span class="ui-kpi-value">0 errors</span>
+    </header>
+    <main>
+      <div class="strip">
+        <span>Files: 42</span>
+        <span>Scan: 6ms</span>
+      </div>
+      <div class="actions">
+        <button type="button">Approve</button>
+        <button type="button" class="sec">Dismiss</button>
+      </div>
+    </main>
+  </div>
+</body>
+</html>`,
+    "utf8",
+  );
+});
+
+afterAll(() => {
+  if (tmpDir) rmSync(tmpDir, { recursive: true, force: true });
+});
+
+describe("design lint ui (real Chromium)", () => {
+  test("prove-failure-first: known-bad UI fails with all expected lint_v2 + WCAG rules", async () => {
+    const res = await runCli(["lint", "ui", badHtml, "--profile", "dev-utility", "--json", "--strict-public"], tmpDir);
+    expect(res.code).toBe(1);
+    const parsed = UiJsonOutputSchema.parse(JSON.parse(res.stdout));
+    const rules = new Set(parsed.findings.map((f) => f.rule));
+
+    const expectedRules = [
+      "utility/header-height-cap",
+      "utility/max-font-size",
+      "utility/no-kpi-card-row",
+      "utility/no-decorative-photo",
+      "copy/no-caption-slop",
+      "layout/sibling-button-ratio",
+      "eyebrow",
+      "middot-dump",
+      "pipe-dump",
+      "raw-id",
+      "color-budget",
+      "badge-density",
+      "broken-image",
+      "overflow-x",
+      "tabular-nums",
+      "console-error",
+      "wcag/text-contrast",
+    ];
+    for (const rule of expectedRules) {
+      expect(rules.has(rule)).toBe(true);
+    }
+  }, 20000);
+
+  test("clean UI passes with zero findings", async () => {
+    const res = await runCli(["lint", "ui", cleanHtml, "--profile", "dev-utility", "--json", "--strict-public"], tmpDir);
+    expect(res.code).toBe(0);
+    const parsed = UiJsonOutputSchema.parse(JSON.parse(res.stdout));
+    expect(parsed.findings).toEqual([]);
+  }, 20000);
+});

@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_PATH="${BASH_SOURCE[0]}"
+while [ -L "$SCRIPT_PATH" ]; do
+  SCRIPT_DIR="$(cd -P "$(dirname "$SCRIPT_PATH")" && pwd)"
+  SCRIPT_PATH="$(readlink "$SCRIPT_PATH")"
+  [[ "$SCRIPT_PATH" != /* ]] && SCRIPT_PATH="$SCRIPT_DIR/$SCRIPT_PATH"
+done
+REPO_ROOT="$(cd -P "$(dirname "$SCRIPT_PATH")/.." && pwd)"
+
+BUN_BIN="${BUN_BIN:-$(command -v bun || true)}"
+if [ -z "$BUN_BIN" ] && [ -x "$HOME/.local/share/mise/shims/bun" ]; then
+  BUN_BIN="$HOME/.local/share/mise/shims/bun"
+fi
+if [ -z "$BUN_BIN" ] && [ -x "$HOME/.bun/bin/bun" ]; then
+  BUN_BIN="$HOME/.bun/bin/bun"
+fi
+if [ -z "$BUN_BIN" ]; then
+  echo "error: bun runtime not found on PATH" >&2
+  exit 127
+fi
+
+exec "$BUN_BIN" run "$REPO_ROOT/src/cli.ts" "$@"

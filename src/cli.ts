@@ -1,0 +1,383 @@
+import { buildContextOutput, formatContextText, type ContextTarget } from "./context.ts";
+import { runExtract } from "./extract.ts";
+import { lintReadme } from "./lint-readme.ts";
+import { lintReport } from "./lint-report.ts";
+import { lintUi } from "./lint-ui.ts";
+import { runMediaCapture } from "./media.ts";
+import type { Finding } from "./schemas.ts";
+
+type CliCommand =
+  | {
+      readonly kind: "lint-ui";
+      readonly target: string;
+      readonly profile?: string;
+      readonly vw: number;
+      readonly vh: number;
+      readonly json: boolean;
+      readonly strictPublic: boolean;
+    }
+  | {
+      readonly kind: "lint-readme";
+      readonly target: string;
+      readonly json: boolean;
+      readonly strictPublic: boolean;
+    }
+  | {
+      readonly kind: "lint-report";
+      readonly file: string;
+      readonly json: boolean;
+      readonly strictPublic: boolean;
+    }
+  | {
+      readonly kind: "context";
+      readonly profile?: string;
+      readonly target: ContextTarget;
+      readonly strictPublic: boolean;
+      readonly json: boolean;
+    }
+  | {
+      readonly kind: "media";
+      readonly manifest: string;
+      readonly json: boolean;
+    }
+  | {
+      readonly kind: "extract";
+      readonly target: string;
+      readonly outDir: string;
+      readonly json: boolean;
+    }
+  | { readonly kind: "help" };
+
+const HELP_TEXT = `design — mechanical UI, README, and HTML report linter
+
+Usage:
+  design lint ui <url-or-file> [--profile NAME] [--vw W] [--vh H] [--json] [--strict-public]
+  design lint readme <path-or-repo> [--json] [--strict-public]
+  design lint report <file> [--json] [--strict-public]
+  design context [--profile NAME] [--target ui|readme|report] [--strict-public] [--json]
+  design media <manifest.toml> [--json]
+  design extract <url-or-img> --out <dir> [--json]
+`;
+
+function parseFlagValue(args: readonly string[], idx: number, flag: string): string {
+  const val = args[idx + 1];
+  if (!val || val.startsWith("--")) {
+    throw new Error(`Missing value for ${flag}`);
+  }
+  return val;
+}
+
+function parseIntFlag(raw: string, flag: string): number {
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n <= 0) {
+    throw new Error(`Invalid integer for ${flag}: ${raw}`);
+  }
+  return n;
+}
+
+function parseTargetFlag(raw: string): ContextTarget {
+  if (raw === "ui" || raw === "readme" || raw === "report") {
+    return raw;
+  }
+  throw new Error(`Invalid --target '${raw}'. Expected ui, readme, or report.`);
+}
+
+export function parseArgs(argv: readonly string[]): CliCommand {
+  if (argv.length === 0 || argv.includes("--help") || argv.includes("-h")) {
+    return { kind: "help" };
+  }
+
+  const [cmd, sub, ...rest] = argv;
+  if (cmd === "lint") {
+    if (sub === "ui") {
+      let target = "";
+      let profile: string | undefined;
+      let vw = 1440;
+      let vh = 900;
+      let json = false;
+      let strictPublic = false;
+
+      for (let i = 0; i < rest.length; i += 1) {
+        const a = rest[i] ?? "";
+        if (a === "--profile") {
+          profile = parseFlagValue(rest, i, a);
+          i += 1;
+        } else if (a === "--vw") {
+          vw = parseIntFlag(parseFlagValue(rest, i, a), a);
+          i += 1;
+        } else if (a === "--vh") {
+          vh = parseIntFlag(parseFlagValue(rest, i, a), a);
+          i += 1;
+        } else if (a === "--json") {
+          json = true;
+        } else if (a === "--strict-public") {
+          strictPublic = true;
+        } else if (a.startsWith("--")) {
+          throw new Error(`Unknown option: ${a}`);
+        } else if (!target) {
+          target = a;
+        } else {
+          throw new Error(`Unexpected positional argument: ${a}`);
+        }
+      }
+      if (!target) {
+        throw new Error("Usage: design lint ui <url-or-file> [--profile NAME] [--vw W] [--vh H] [--json] [--strict-public]");
+      }
+      return { kind: "lint-ui", target, profile, vw, vh, json, strictPublic };
+    }
+
+    if (sub === "readme") {
+      let target = "";
+      let json = false;
+      let strictPublic = false;
+
+      for (const a of rest) {
+        if (a === "--json") json = true;
+        else if (a === "--strict-public") strictPublic = true;
+        else if (a.startsWith("--")) throw new Error(`Unknown option: ${a}`);
+        else if (!target) target = a;
+        else throw new Error(`Unexpected positional argument: ${a}`);
+      }
+      if (!target) {
+        throw new Error("Usage: design lint readme <path-or-repo> [--json] [--strict-public]");
+      }
+      return { kind: "lint-readme", target, json, strictPublic };
+    }
+
+    if (sub === "report") {
+      let file = "";
+      let json = false;
+      let strictPublic = false;
+
+      for (const a of rest) {
+        if (a === "--json") json = true;
+        else if (a === "--strict-public") strictPublic = true;
+        else if (a.startsWith("--")) throw new Error(`Unknown option: ${a}`);
+        else if (!file) file = a;
+        else throw new Error(`Unexpected positional argument: ${a}`);
+      }
+      if (!file) {
+        throw new Error("Usage: design lint report <file> [--json] [--strict-public]");
+      }
+      return { kind: "lint-report", file, json, strictPublic };
+    }
+
+    throw new Error(`Unknown lint subcommand '${sub ?? ""}'. Expected ui, readme, or report.`);
+  }
+
+  if (cmd === "context") {
+    const allRest = sub ? [sub, ...rest] : [];
+    let profile: string | undefined;
+    let target: ContextTarget = "ui";
+    let strictPublic = false;
+    let json = false;
+
+    for (let i = 0; i < allRest.length; i += 1) {
+      const a = allRest[i] ?? "";
+      if (a === "--profile") {
+        profile = parseFlagValue(allRest, i, a);
+        i += 1;
+      } else if (a === "--target") {
+        target = parseTargetFlag(parseFlagValue(allRest, i, a));
+        i += 1;
+      } else if (a === "--strict-public") {
+        strictPublic = true;
+      } else if (a === "--json") {
+        json = true;
+      } else {
+        throw new Error(`Unknown option: ${a}`);
+      }
+    }
+    return { kind: "context", profile, target, strictPublic, json };
+  }
+
+  if (cmd === "media") {
+    const allRest = sub ? [sub, ...rest] : [];
+    let manifest = "";
+    let json = false;
+    for (const a of allRest) {
+      if (a === "--json") json = true;
+      else if (a.startsWith("--")) throw new Error(`Unknown option: ${a}`);
+      else if (!manifest) manifest = a;
+      else throw new Error(`Unexpected positional argument: ${a}`);
+    }
+    if (!manifest) {
+      throw new Error("Usage: design media <manifest.toml> [--json]");
+    }
+    return { kind: "media", manifest, json };
+  }
+
+  if (cmd === "extract") {
+    const allRest = sub ? [sub, ...rest] : [];
+    let target = "";
+    let outDir = "";
+    let json = false;
+    for (let i = 0; i < allRest.length; i += 1) {
+      const a = allRest[i] ?? "";
+      if (a === "--out") {
+        outDir = parseFlagValue(allRest, i, a);
+        i += 1;
+      } else if (a === "--json") {
+        json = true;
+      } else if (a.startsWith("--")) {
+        throw new Error(`Unknown option: ${a}`);
+      } else if (!target) {
+        target = a;
+      } else {
+        throw new Error(`Unexpected positional argument: ${a}`);
+      }
+    }
+    if (!target || !outDir) {
+      throw new Error("Usage: design extract <url-or-img> --out <dir> [--json]");
+    }
+    return { kind: "extract", target, outDir, json };
+  }
+
+  throw new Error(`Unknown command '${cmd}'. Run 'design --help' for usage.`);
+}
+
+function formatFindingsText(label: string, findings: readonly Finding[]): string {
+  if (findings.length === 0) {
+    return `PASS ${label} (0 findings)\n`;
+  }
+  const errors = findings.filter((f) => f.severity === "error").length;
+  const warnings = findings.filter((f) => f.severity === "warning").length;
+  const lines = [
+    `${errors > 0 ? "FAIL" : "PASS"} ${label} (${errors} error(s), ${warnings} warning(s))`,
+  ];
+  for (const f of findings) {
+    const loc = f.line > 0 ? `${f.file}:${f.line}` : f.file;
+    const plug = f.plugin_id ? ` [plugin:${f.plugin_id}]` : "";
+    lines.push(`  [${f.severity}] ${f.rule}${plug} ${loc} — ${f.message}`);
+  }
+  return lines.join("\n") + "\n";
+}
+
+function hasErrors(findings: readonly Finding[]): boolean {
+  return findings.some((f) => f.severity === "error");
+}
+
+async function main(): Promise<void> {
+  let command: CliCommand;
+  try {
+    command = parseArgs(process.argv.slice(2));
+  } catch (err) {
+    process.stderr.write(`error: ${err instanceof Error ? err.message : String(err)}\n`);
+    process.exit(2);
+  }
+
+  const cwd = process.cwd();
+
+  try {
+    switch (command.kind) {
+      case "help": {
+        process.stdout.write(HELP_TEXT);
+        process.exit(0);
+        break;
+      }
+      case "lint-ui": {
+        const res = await lintUi({
+          target: command.target,
+          cwd,
+          profile: command.profile,
+          viewportWidth: command.vw,
+          viewportHeight: command.vh,
+          strictPublic: command.strictPublic,
+        });
+        if (command.json) {
+          process.stdout.write(JSON.stringify(res, null, 2) + "\n");
+        } else {
+          process.stdout.write(formatFindingsText(`${res.target} [${res.profile}]`, res.findings));
+        }
+        process.exit(hasErrors(res.findings) ? 1 : 0);
+        break;
+      }
+      case "lint-readme": {
+        const res = await lintReadme({
+          target: command.target,
+          cwd,
+          strictPublic: command.strictPublic,
+        });
+        if (command.json) {
+          process.stdout.write(JSON.stringify(res, null, 2) + "\n");
+        } else {
+          process.stdout.write(formatFindingsText(res.file, res.findings));
+        }
+        process.exit(hasErrors(res.findings) ? 1 : 0);
+        break;
+      }
+      case "lint-report": {
+        const res = await lintReport({
+          file: command.file,
+          cwd,
+          strictPublic: command.strictPublic,
+        });
+        if (command.json) {
+          process.stdout.write(JSON.stringify(res, null, 2) + "\n");
+        } else {
+          process.stdout.write(formatFindingsText(`${res.file} [${res.profile}]`, res.findings));
+        }
+        process.exit(hasErrors(res.findings) ? 1 : 0);
+        break;
+      }
+      case "context": {
+        const out = buildContextOutput({
+          repoRoot: cwd,
+          profile: command.profile,
+          target: command.target,
+          strictPublic: command.strictPublic,
+        });
+        if (command.json) {
+          process.stdout.write(JSON.stringify(out, null, 2) + "\n");
+        } else {
+          process.stdout.write(formatContextText(out));
+        }
+        process.exit(0);
+        break;
+      }
+      case "media": {
+        const out = await runMediaCapture({
+          manifestPath: command.manifest,
+          cwd,
+        });
+        if (command.json) {
+          process.stdout.write(JSON.stringify(out, null, 2) + "\n");
+        } else {
+          process.stdout.write(`Captured ${out.files.length} file(s) in ${out.out_dir}:\n`);
+          for (const f of out.files) {
+            process.stdout.write(`  - ${f}\n`);
+          }
+        }
+        process.exit(0);
+        break;
+      }
+      case "extract": {
+        const out = await runExtract({
+          target: command.target,
+          outDir: command.outDir,
+          cwd,
+        });
+        if (command.json) {
+          process.stdout.write(JSON.stringify(out, null, 2) + "\n");
+        } else {
+          process.stdout.write(
+            `Wrote ${out.tokens_file} (measure.mjs=${out.used_measure_script ? "yes" : "fallback"})\n`,
+          );
+        }
+        process.exit(0);
+        break;
+      }
+      default: {
+        const _exhaustive: never = command;
+        return _exhaustive;
+      }
+    }
+  } catch (err) {
+    process.stderr.write(`error: ${err instanceof Error ? err.message : String(err)}\n`);
+    process.exit(2);
+  }
+}
+
+if (import.meta.main) {
+  await main();
+}

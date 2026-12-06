@@ -1,0 +1,746 @@
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { dirname, extname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { z } from "zod";
+import { launchChromium } from "./browser.ts";
+import { selectProfile } from "./context.ts";
+import {
+  compositeOver,
+  contrastRatio,
+  parseCssColor,
+  requiredContrastRatio,
+  type RgbaColor,
+} from "./contrast.ts";
+import { resolveDesignContext, runLintPlugins } from "./plugins.ts";
+import { resolveBudget, type ResolvedBudget } from "./profiles.ts";
+import {
+  DomSnapshotSchema,
+  type DomSnapshot,
+  type Finding,
+  type PluginOutcome,
+} from "./schemas.ts";
+
+const CAPTION_SLOP_SOURCE =
+  "\\b(bars show|fix the .+ to unblock|click (any|a|to)|use this (panel|page|view|tool)|this (panel|page|table|chart|view) (shows|lists|displays)|needs you|here you can|\\d+ in \\d+ files and \\d+ image)\\b";
+
+const RAW_UUID_SOURCE =
+  "\\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\b";
+
+type LintTarget =
+  | { readonly kind: "url"; readonly url: string; readonly repoRoot: string; readonly display: string }
+  | { readonly kind: "html-file"; readonly filePath: string; readonly url: string; readonly repoRoot: string }
+  | { readonly kind: "source-dir"; readonly dirPath: string; readonly htmlPath: string | null; readonly repoRoot: string };
+
+const RawContrastSampleSchema = z.object({
+  text: z.string(),
+  color: z.string(),
+  bgStack: z.array(z.string()),
+  fontSizePx: z.number(),
+  fontWeight: z.number(),
+});
+
+const RawBrowserEvalSchema = z.object({
+  faults: z.array(z.tuple([z.string(), z.string()])),
+  contrastSamples: z.array(RawContrastSampleSchema),
+  metrics: z.object({
+    maxFontPx: z.number(),
+    maxFontText: z.string(),
+    hueCount: z.number().int().nonnegative(),
+    scrollWidth: z.number(),
+    clientWidth: z.number(),
+    scrollHeight: z.number(),
+    maxContentWidth: z.number(),
+    bigVisualCount: z.number().int().nonnegative(),
+  }),
+  headers: z.array(
+    z.object({
+      selector: z.string(),
+      top: z.number(),
+      height: z.number(),
+      backgroundImage: z.string(),
+    }),
+  ),
+  images: z.array(
+    z.object({
+      src: z.string(),
+      alt: z.string(),
+      complete: z.boolean(),
+      naturalWidth: z.number(),
+      naturalHeight: z.number(),
+      width: z.number(),
+      height: z.number(),
+    }),
+  ),
+  videos: z.array(
+    z.object({
+      controls: z.boolean(),
+      hasSpeedSelector: z.boolean(),
+      speedOptions: z.array(z.string()),
+    }),
+  ),
+});
+
+export interface UiLintResult {
+  readonly target: string;
+  readonly profile: string;
+  readonly strict_public: boolean;
+  readonly snapshot: DomSnapshot | null;
+  readonly findings: readonly Finding[];
+  readonly plugins: readonly PluginOutcome[];
+}
+
+function classifyTarget(target: string, cwd: string): LintTarget {
+  if (/^https?:\/\//i.test(target) || /^file:\/\//i.test(target)) {
+    return { kind: "url", url: target, repoRoot: cwd, display: target };
+  }
+  const abs = resolve(cwd, target);
+  if (!existsSync(abs)) {
+    throw new Error(`Target does not exist: ${abs}`);
+  }
+  const st = statSync(abs);
+  if (st.isDirectory()) {
+    const idx = join(abs, "index.html");
+    const distIdx = join(abs, "dist", "index.html");
+    const htmlPath = existsSync(idx) ? idx : existsSync(distIdx) ? distIdx : null;
+    return { kind: "source-dir", dirPath: abs, htmlPath, repoRoot: abs };
+  }
+  return {
+    kind: "html-file",
+    filePath: abs,
+    url: pathToFileURL(abs).href,
+    repoRoot: dirname(abs),
+  };
+}
+
+function runStaticDirChecks(dirPath: string): Finding[] {
+  const findings: Finding[] = [];
+  const skipDirs = new Set(["node_modules", ".git", "dist", "build", ".next"]);
+  const sourceExts = new Set([".tsx", ".jsx", ".html", ".css"]);
+
+  function walk(current: string): void {
+    for (const entry of readdirSync(current)) {
+      if (skipDirs.has(entry)) continue;
+      const full = join(current, entry);
+      const st = statSync(full);
+      if (st.isDirectory()) {
+        walk(full);
+      } else if (sourceExts.has(extname(full).toLowerCase())) {
+        const text = readFileSync(full, "utf8");
+        const lines = text.split("\n");
+        for (let i = 0; i < lines.length; i += 1) {
+          const line = lines[i] ?? "";
+          if (/class(?:Name)?=["'][^"']*\beyebrow\b/i.test(line)) {
+            findings.push({
+              severity: "error",
+              rule: "eyebrow",
+              file: full,
+              line: i + 1,
+              message: "Eyebrow class detected in source markup",
+              fix_hint: "Remove eyebrow label and let heading hierarchy carry context",
+            });
+          }
+        }
+      }
+    }
+  }
+
+  walk(dirPath);
+  return findings;
+}
+
+function evaluateContrastSamples(
+  samples: readonly z.infer<typeof RawContrastSampleSchema>[],
+  fileLabel: string,
+): Finding[] {
+  const findings: Finding[] = [];
+  const seen = new Set<string>();
+  const white: RgbaColor = { r: 255, g: 255, b: 255, a: 1 };
+
+  for (const s of samples) {
+    const fg = parseCssColor(s.color);
+    if (!fg || fg.a < 0.05) continue;
+
+    // bgStack is ordered from innermost ancestor to outermost (body/html).
+    // Composite from outermost over white down to innermost.
+    let bg: RgbaColor = white;
+    for (let i = s.bgStack.length - 1; i >= 0; i -= 1) {
+      const layerRaw = s.bgStack[i];
+      if (!layerRaw) continue;
+      const layer = parseCssColor(layerRaw);
+      if (layer && layer.a > 0) {
+        bg = compositeOver(layer, bg);
+      }
+    }
+
+    const ratio = contrastRatio(fg, bg);
+    const minReq = requiredContrastRatio(s.fontSizePx, s.fontWeight);
+    if (ratio < minReq - 0.01) {
+      const key = `${s.color}|${Math.round(bg.r)},${Math.round(bg.g)},${Math.round(bg.b)}|${minReq}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      findings.push({
+        severity: "error",
+        rule: "wcag/text-contrast",
+        file: fileLabel,
+        line: 0,
+        message: `contrast ${ratio.toFixed(2)}:1 < ${minReq.toFixed(1)}:1 on "${s.text.slice(0, 48)}" (${s.fontSizePx.toFixed(0)}px)`,
+        fix_hint: `Increase foreground/background contrast to at least ${minReq.toFixed(1)}:1`,
+      });
+    }
+  }
+
+  return findings;
+}
+
+export async function runDomLint(options: {
+  readonly url: string;
+  readonly fileLabel: string;
+  readonly profileId: string;
+  readonly budget: ResolvedBudget;
+  readonly viewportWidth: number;
+  readonly viewportHeight: number;
+}): Promise<{ readonly snapshot: DomSnapshot; readonly findings: readonly Finding[] }> {
+  const { url, fileLabel, profileId, budget, viewportWidth, viewportHeight } = options;
+  const browser = await launchChromium();
+  const consoleErrors: string[] = [];
+  const networkErrors: string[] = [];
+
+  try {
+    const ctx = await browser.newContext({
+      viewport: { width: viewportWidth, height: viewportHeight },
+      deviceScaleFactor: 2,
+    });
+    const page = await ctx.newPage();
+
+    page.on("console", (msg) => {
+      if (msg.type() === "error") {
+        consoleErrors.push(msg.text().slice(0, 180));
+      }
+    });
+    page.on("pageerror", (err) => {
+      consoleErrors.push(String(err).slice(0, 180));
+    });
+    page.on("requestfailed", (req) => {
+      const errText = req.failure()?.errorText ?? "";
+      if (!errText.includes("ERR_ABORTED")) {
+        networkErrors.push(`${req.url()} ${errText}`.trim());
+      }
+    });
+    page.on("response", (res) => {
+      if (res.status() >= 400) {
+        networkErrors.push(`${res.status()} ${res.url()}`);
+      }
+    });
+
+    await page.goto(url, { waitUntil: "networkidle" });
+    await page.waitForTimeout(200);
+
+    const evalCfg = {
+      maxHeaderH: budget.maxHeaderHeightPx,
+      maxFontPx: budget.maxFontSizePx,
+      minContentW: budget.minContentWidthPx,
+      maxHues: budget.maxHueBuckets,
+      maxBtnRatio: budget.maxSiblingButtonRatio,
+      noKpiRow: budget.flags.has("no-kpi-card-row"),
+      noDecoHeaderPhoto: budget.flags.has("no-decorative-header-photo"),
+      noCaptionSlop: budget.flags.has("no-caption-slop"),
+      reqVisual: budget.flags.has("require-structural-visual"),
+      noEyebrows: budget.flags.has("no-eyebrows"),
+      checkTabularNums: budget.flags.has("tabular-nums"),
+      slopSrc: CAPTION_SLOP_SOURCE,
+      rawIdSrc: RAW_UUID_SOURCE,
+    };
+
+    const rawEval: unknown = await page.evaluate((cfg) => {
+      const slopRe = new RegExp(cfg.slopSrc, "i");
+      const rawIdRe = new RegExp(cfg.rawIdSrc, "i");
+      const faults: [string, string][] = [];
+      const contrastSamples: {
+        text: string;
+        color: string;
+        bgStack: string[];
+        fontSizePx: number;
+        fontWeight: number;
+      }[] = [];
+
+      const visible = (el: Element): boolean => {
+        const r = el.getBoundingClientRect();
+        const cs = getComputedStyle(el);
+        return (
+          r.width > 0 &&
+          r.height > 0 &&
+          cs.visibility !== "hidden" &&
+          cs.display !== "none" &&
+          parseFloat(cs.opacity) > 0.05
+        );
+      };
+
+      const ownText = (el: Element): string =>
+        [...el.childNodes]
+          .filter((n) => n.nodeType === 3)
+          .map((n) => n.textContent ?? "")
+          .join("")
+          .trim();
+
+      const bgStackFor = (el: Element): string[] => {
+        const stack: string[] = [];
+        let cur: Element | null = el;
+        while (cur) {
+          const bg = getComputedStyle(cur).backgroundColor;
+          if (bg && bg !== "rgba(0, 0, 0, 0)" && bg !== "transparent") {
+            stack.push(bg);
+          }
+          cur = cur.parentElement;
+        }
+        return stack;
+      };
+
+      const rgbToHue = (r: number, g: number, b: number): number | null => {
+        const max = Math.max(r, g, b);
+        const min = Math.min(r, g, b);
+        const d = max - min;
+        if (d < 28 || max === 0 || d / max < 0.22) return null;
+        const h =
+          max === r
+            ? (g - b) / d + (g < b ? 6 : 0)
+            : max === g
+              ? (b - r) / d + 2
+              : (r - g) / d + 4;
+        return Math.floor((h * 60) / 30);
+      };
+
+      let maxFont = 0;
+      let maxFontText = "";
+      const hues = new Set<number>();
+
+      for (const el of document.querySelectorAll("body *")) {
+        if (!visible(el)) continue;
+        const cs = getComputedStyle(el);
+        const inCode = Boolean(el.closest("code, pre"));
+        const own = ownText(el);
+
+        if (el.tagName === "IMG") {
+          const img = el as HTMLImageElement;
+          if (!img.complete || img.naturalWidth === 0) {
+            faults.push(["broken-image", img.getAttribute("src") ?? "img"]);
+          }
+        }
+
+        if (own && !inCode) {
+          const fsPx = parseFloat(cs.fontSize);
+          const fw = parseInt(cs.fontWeight, 10) || 400;
+          if (fsPx > maxFont) {
+            maxFont = fsPx;
+            maxFontText = own.slice(0, 32);
+          }
+          if (
+            cfg.noEyebrows &&
+            own.length > 2 &&
+            cs.textTransform === "uppercase" &&
+            parseFloat(cs.letterSpacing) > 0.3
+          ) {
+            faults.push(["eyebrow", `uppercase tracked text "${own.slice(0, 40)}"`]);
+          }
+          if (cfg.noCaptionSlop && slopRe.test(own)) {
+            faults.push(["copy/no-caption-slop", `caption slop "${own.slice(0, 60)}"`]);
+          }
+          contrastSamples.push({
+            text: own.slice(0, 60),
+            color: cs.color,
+            bgStack: bgStackFor(el),
+            fontSizePx: fsPx,
+            fontWeight: fw,
+          });
+        }
+
+        if (!inCode) {
+          const full = (el instanceof HTMLElement ? el.innerText : el.textContent ?? "").trim();
+          const isLeafBlock =
+            el.children.length === 0 ||
+            [...el.children].every((c) => getComputedStyle(c).display.startsWith("inline"));
+          if (isLeafBlock && !full.includes("\n")) {
+            const dots = (full.match(/·/g) ?? []).length;
+            const pipes = (full.match(/\s\|\s/g) ?? []).length;
+            if (dots >= 3) {
+              faults.push(["middot-dump", `${dots} middots: "${full.slice(0, 80)}"`]);
+            }
+            if (pipes >= 3) {
+              faults.push(["pipe-dump", `${pipes} pipes: "${full.slice(0, 80)}"`]);
+            }
+          }
+        }
+
+        if (el.tagName !== "IMG" && el.tagName !== "VIDEO" && el.tagName !== "SVG") {
+          for (const colorStr of [cs.color, cs.backgroundColor, cs.borderTopColor]) {
+            const m = colorStr.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/);
+            if (!m) continue;
+            if (m[4] !== undefined && parseFloat(m[4]) < 0.15) continue;
+            const bucket = rgbToHue(Number(m[1]), Number(m[2]), Number(m[3]));
+            if (bucket !== null) hues.add(bucket);
+          }
+        }
+      }
+
+      // Raw UUID in headers/titles/tabs
+      const headerSel =
+        "h1, h2, h3, h4, th, [role=tab], option, .ui-kpi-label, .ui-panel-title, .card-title, .section-heading, .ui-page-head";
+      for (const el of document.querySelectorAll(headerSel)) {
+        if (!visible(el)) continue;
+        const t = (el.textContent ?? "").trim();
+        if (rawIdRe.test(t)) {
+          faults.push(["raw-id", `raw internal ID in header "${t.slice(0, 60)}"`]);
+        }
+      }
+
+      // Badge density inside cards
+      for (const card of document.querySelectorAll("article, .pcard, .card")) {
+        if (!visible(card)) continue;
+        const pills = card.querySelectorAll(
+          ".pcard-cue, .chip-quiet, .note-kind, .media-kind-tag, .badge, .pill",
+        );
+        if (pills.length > 3) {
+          faults.push(["badge-density", `card has ${pills.length} pills/tags (max 3)`]);
+        }
+      }
+
+      // Tabular nums on KPI / numeric elements
+      if (cfg.checkTabularNums) {
+        const numEls = [...document.querySelectorAll(".ui-kpi-value, [data-tabular], .num")].filter(
+          visible,
+        );
+        const missing = numEls.filter(
+          (k) => !getComputedStyle(k).fontVariantNumeric.includes("tabular-nums"),
+        );
+        if (missing.length > 0) {
+          faults.push(["tabular-nums", `${missing.length} numeric value(s) without tabular-nums`]);
+        }
+      }
+
+      // 1. Max font size cap
+      if (maxFont > cfg.maxFontPx + 0.5) {
+        faults.push([
+          "utility/max-font-size",
+          `${maxFont.toFixed(1)}px ("${maxFontText}") > ${cfg.maxFontPx}px cap`,
+        ]);
+      }
+
+      // 2. Header height cap + decorative photo ban
+      const headerEls = [
+        ...document.querySelectorAll("header, .topbar, .hero, [data-header]"),
+      ].filter(visible);
+      const headers = headerEls.map((h) => {
+        const r = h.getBoundingClientRect();
+        const bgImg = getComputedStyle(h).backgroundImage || "";
+        if (r.top < 120 && r.height > cfg.maxHeaderH) {
+          faults.push([
+            "utility/header-height-cap",
+            `header height ${Math.round(r.height)}px > ${cfg.maxHeaderH}px`,
+          ]);
+        }
+        if (cfg.noDecoHeaderPhoto && /url\(/i.test(bgImg) && !/data:image\/svg/i.test(bgImg)) {
+          faults.push([
+            "utility/no-decorative-photo",
+            "decorative background photo in utility/report header",
+          ]);
+        }
+        return {
+          selector: h.tagName.toLowerCase() + (h.className ? `.${String(h.className).trim().split(/\s+/).join(".")}` : ""),
+          top: Math.round(r.top),
+          height: Math.round(r.height),
+          backgroundImage: bgImg,
+        };
+      });
+
+      // 3. No equal-weight KPI card row
+      if (cfg.noKpiRow) {
+        for (const parent of document.querySelectorAll("section, main, div")) {
+          if (!visible(parent)) continue;
+          const kids = [...parent.children].filter(visible);
+          if (kids.length >= 3 && kids.length <= 6) {
+            const rects = kids.map((k) => k.getBoundingClientRect());
+            const r0 = rects[0];
+            if (!r0) continue;
+            const sameRow = rects.every((r) => Math.abs(r.top - r0.top) < 12);
+            const similarW = rects.every((r) => Math.abs(r.width - r0.width) < 30);
+            const shortCards = rects.every((r) => r.height >= 48 && r.height <= 130);
+            const statLike = kids.every((k) => {
+              const t = (k instanceof HTMLElement ? k.innerText : k.textContent ?? "").trim();
+              const hasNum = /\d/.test(t);
+              const shortTxt = t.length > 0 && t.length <= 60;
+              const cs = getComputedStyle(k);
+              const bordered =
+                parseFloat(cs.borderTopWidth) > 0 || parseFloat(cs.borderRadius) >= 6;
+              return hasNum && shortTxt && bordered;
+            });
+            if (sameRow && similarW && shortCards && statLike) {
+              faults.push([
+                "utility/no-kpi-card-row",
+                `row of ${kids.length} bordered KPI stat cards detected; use compact inline summary strip`,
+              ]);
+              break;
+            }
+          }
+        }
+      }
+
+      // 4. Sibling button ratio
+      for (const parent of document.querySelectorAll("div, footer, section")) {
+        const btns = [...parent.children].filter((c) => c.tagName === "BUTTON" && visible(c));
+        if (btns.length === 2) {
+          const b0 = btns[0];
+          const b1 = btns[1];
+          if (!b0 || !b1) continue;
+          const w0 = b0.getBoundingClientRect().width;
+          const w1 = b1.getBoundingClientRect().width;
+          const ratio = Math.max(w0, w1) / Math.max(1, Math.min(w0, w1));
+          if (ratio > cfg.maxBtnRatio) {
+            faults.push([
+              "layout/sibling-button-ratio",
+              `sibling buttons ${Math.round(w0)}px vs ${Math.round(w1)}px (${ratio.toFixed(2)}x > ${cfg.maxBtnRatio}x)`,
+            ]);
+          }
+        }
+      }
+
+      // 5. Report min content width & structural visual requirement
+      const mains = [
+        ...document.querySelectorAll("main, .wrap, .container, article, body > div"),
+      ].filter(visible);
+      const maxContentWidth = mains.reduce(
+        (acc, el) => Math.max(acc, el.getBoundingClientRect().width),
+        0,
+      );
+      if (cfg.minContentW > 0 && maxContentWidth > 0 && maxContentWidth < cfg.minContentW) {
+        faults.push([
+          "report/min-width",
+          `main content width ${Math.round(maxContentWidth)}px < ${cfg.minContentW}px`,
+        ]);
+      }
+
+      const bigVisuals = [...document.querySelectorAll("svg, canvas, img")].filter((el) => {
+        if (!visible(el)) return false;
+        const r = el.getBoundingClientRect();
+        return r.width >= 260 && r.height >= 90;
+      });
+      if (cfg.reqVisual && bigVisuals.length === 0) {
+        faults.push([
+          "report/requires-visual",
+          "no structural diagram, chart, or annotated visual (>=260x90) found",
+        ]);
+      }
+
+      // 6. Overflow + hue budget
+      const de = document.documentElement;
+      if (de.scrollWidth > de.clientWidth + 1) {
+        faults.push([
+          "overflow-x",
+          `scrollWidth ${de.scrollWidth} > clientWidth ${de.clientWidth}`,
+        ]);
+      }
+      if (hues.size > cfg.maxHues) {
+        faults.push([
+          "color-budget",
+          `${hues.size} chromatic hue buckets > max ${cfg.maxHues}`,
+        ]);
+      }
+
+      const images = [...document.querySelectorAll("img")].map((img) => {
+        const r = img.getBoundingClientRect();
+        return {
+          src: img.getAttribute("src") ?? "",
+          alt: img.getAttribute("alt") ?? "",
+          complete: img.complete,
+          naturalWidth: img.naturalWidth,
+          naturalHeight: img.naturalHeight,
+          width: Math.round(r.width),
+          height: Math.round(r.height),
+        };
+      });
+
+      const videos = [...document.querySelectorAll("video")].map((v) => {
+        const container = v.closest("figure, section, div") ?? document.body;
+        const selects = [...container.querySelectorAll("select")];
+        const speedOptions: string[] = [];
+        let hasSpeedSelector = false;
+        for (const sel of selects) {
+          const opts = [...sel.options].map((o) => o.value || o.textContent || "");
+          if (opts.some((o) => /0\.5|1\.5|2/.test(o))) {
+            hasSpeedSelector = true;
+            speedOptions.push(...opts);
+          }
+        }
+        if (!hasSpeedSelector) {
+          const btns = [...container.querySelectorAll("button[data-speed], button[data-rate]")];
+          if (btns.length >= 4) {
+            hasSpeedSelector = true;
+            speedOptions.push(
+              ...btns.map((b) => b.getAttribute("data-speed") ?? b.getAttribute("data-rate") ?? ""),
+            );
+          }
+        }
+        return {
+          controls: v.hasAttribute("controls"),
+          hasSpeedSelector,
+          speedOptions,
+        };
+      });
+
+      return {
+        faults,
+        contrastSamples,
+        metrics: {
+          maxFontPx: Number(maxFont.toFixed(1)),
+          maxFontText,
+          hueCount: hues.size,
+          scrollWidth: de.scrollWidth,
+          clientWidth: de.clientWidth,
+          scrollHeight: de.scrollHeight,
+          maxContentWidth: Math.round(maxContentWidth),
+          bigVisualCount: bigVisuals.length,
+        },
+        headers,
+        images,
+        videos,
+      };
+    }, evalCfg);
+
+    const parsedEval = RawBrowserEvalSchema.parse(rawEval);
+    const snapshot = DomSnapshotSchema.parse({
+      url,
+      profile: profileId,
+      viewport: { width: viewportWidth, height: viewportHeight },
+      metrics: parsedEval.metrics,
+      headers: parsedEval.headers,
+      images: parsedEval.images,
+      videos: parsedEval.videos,
+      consoleErrors,
+      networkErrors,
+    });
+
+    const findings: Finding[] = [];
+    for (const msg of consoleErrors) {
+      findings.push({
+        severity: "error",
+        rule: "console-error",
+        file: fileLabel,
+        line: 0,
+        message: msg,
+      });
+    }
+    for (const msg of networkErrors) {
+      findings.push({
+        severity: "error",
+        rule: "console-error",
+        file: fileLabel,
+        line: 0,
+        message: `network failure: ${msg}`,
+      });
+    }
+    for (const [rule, message] of parsedEval.faults) {
+      findings.push({
+        severity: "error",
+        rule,
+        file: fileLabel,
+        line: 0,
+        message,
+      });
+    }
+    findings.push(...evaluateContrastSamples(parsedEval.contrastSamples, fileLabel));
+
+    await ctx.close();
+    return { snapshot, findings };
+  } finally {
+    await browser.close();
+  }
+}
+
+export async function lintUi(options: {
+  readonly target: string;
+  readonly cwd: string;
+  readonly profile?: string;
+  readonly viewportWidth: number;
+  readonly viewportHeight: number;
+  readonly strictPublic: boolean;
+}): Promise<UiLintResult> {
+  const classified = classifyTarget(options.target, options.cwd);
+  const ctx = resolveDesignContext({
+    repoRoot: classified.repoRoot,
+    strictPublic: options.strictPublic,
+  });
+  const selected = selectProfile(ctx, options.profile, "ui");
+  const budget = resolveBudget(selected.profile);
+
+  const findings: Finding[] = [];
+  let snapshot: DomSnapshot | null = null;
+  let files: string[] = [];
+
+  switch (classified.kind) {
+    case "url": {
+      const dom = await runDomLint({
+        url: classified.url,
+        fileLabel: classified.display,
+        profileId: selected.profile.id,
+        budget,
+        viewportWidth: options.viewportWidth,
+        viewportHeight: options.viewportHeight,
+      });
+      snapshot = dom.snapshot;
+      findings.push(...dom.findings);
+      files = [classified.display];
+      break;
+    }
+    case "html-file": {
+      const dom = await runDomLint({
+        url: classified.url,
+        fileLabel: classified.filePath,
+        profileId: selected.profile.id,
+        budget,
+        viewportWidth: options.viewportWidth,
+        viewportHeight: options.viewportHeight,
+      });
+      snapshot = dom.snapshot;
+      findings.push(...dom.findings);
+      files = [classified.filePath];
+      break;
+    }
+    case "source-dir": {
+      findings.push(...runStaticDirChecks(classified.dirPath));
+      files = [classified.dirPath];
+      if (classified.htmlPath) {
+        const dom = await runDomLint({
+          url: pathToFileURL(classified.htmlPath).href,
+          fileLabel: classified.htmlPath,
+          profileId: selected.profile.id,
+          budget,
+          viewportWidth: options.viewportWidth,
+          viewportHeight: options.viewportHeight,
+        });
+        snapshot = dom.snapshot;
+        findings.push(...dom.findings);
+        files.push(classified.htmlPath);
+      }
+      break;
+    }
+    default: {
+      const _exhaustive: never = classified;
+      return _exhaustive;
+    }
+  }
+
+  const pluginRun = await runLintPlugins({
+    context: ctx,
+    hook: "ui",
+    files,
+    domSnapshot: snapshot,
+  });
+  findings.push(...pluginRun.findings);
+
+  return {
+    target: options.target,
+    profile: selected.profile.id,
+    strict_public: ctx.strictPublic,
+    snapshot,
+    findings,
+    plugins: pluginRun.outcomes,
+  };
+}
