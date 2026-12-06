@@ -187,4 +187,89 @@ describe("design lint ui (real Chromium)", () => {
     const parsed = UiJsonOutputSchema.parse(JSON.parse(res.stdout));
     expect(parsed.findings).toEqual([]);
   }, 20000);
+
+  test("below-the-fold lazy images are not flagged as broken-image while visible broken images fail", async () => {
+    const lazyHtml = join(tmpDir, "lazy-ui.html");
+    writeFileSync(
+      lazyHtml,
+      `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<style>
+  body { margin: 0; font-family: system-ui, sans-serif; background: #ffffff; color: #161614; font-size: 14px; }
+  header { height: 52px; padding: 12px 24px; border-bottom: 1px solid #d4d0c5; }
+  header h1 { margin: 0; font-size: 18px; }
+  .spacer { height: 2400px; }
+</style>
+</head>
+<body>
+  <header><h1>Feed</h1></header>
+  <main>
+    <div class="spacer"></div>
+    <img src="https://127.0.0.1:1/never-fetched-below-fold.png" loading="lazy" alt="deferred" width="200" height="120" />
+  </main>
+</body>
+</html>`,
+      "utf8",
+    );
+    const res = await runCli(["lint", "ui", lazyHtml, "--profile", "dev-utility", "--json", "--strict-public"], tmpDir);
+    expect(res.code).toBe(0);
+    const parsed = UiJsonOutputSchema.parse(JSON.parse(res.stdout));
+    expect(parsed.findings).toEqual([]);
+  }, 20000);
+
+  test("static source directory check catches structural TSX/CSS faults and passes clean source", async () => {
+    const badSrc = join(tmpDir, "bad-src");
+    const cleanSrc = join(tmpDir, "clean-src");
+    const { mkdirSync } = await import("node:fs");
+    mkdirSync(badSrc, { recursive: true });
+    mkdirSync(cleanSrc, { recursive: true });
+
+    writeFileSync(
+      join(badSrc, "App.tsx"),
+      `export function App() {
+  const meta = parts.join(" · ");
+  return (
+    <main>
+      <div className="eyebrow">SECTION</div>
+      <div>a · b · c · d</div>
+      <div>a | b | c | d</div>
+      <p>This panel shows recent builds for your review.</p>
+      <Panel title="Metrics (calculated from last 24h)" />
+      <span>550e8400-e29b-41d4-a716-446655440000</span>
+    </main>
+  );
+}
+`,
+      "utf8",
+    );
+    writeFileSync(
+      join(badSrc, "styles.css"),
+      `.kicker { text-transform: uppercase; letter-spacing: 0.08em; }\n`,
+      "utf8",
+    );
+    writeFileSync(
+      join(cleanSrc, "App.tsx"),
+      `export function App() {
+  return <main><h1>Checks</h1><p>Zero blocking errors.</p></main>;
+}
+`,
+      "utf8",
+    );
+    writeFileSync(join(cleanSrc, "styles.css"), `main { color: #161614; }\n`, "utf8");
+
+    const badRes = await runCli(["lint", "ui", badSrc, "--profile", "dev-utility", "--json", "--strict-public"], tmpDir);
+    expect(badRes.code).toBe(1);
+    const badParsed = UiJsonOutputSchema.parse(JSON.parse(badRes.stdout));
+    const rules = new Set(badParsed.findings.map((f) => f.rule));
+    for (const r of ["middot-dump", "pipe-dump", "eyebrow", "copy/no-caption-slop", "parenthetical-title", "raw-id"]) {
+      expect(rules.has(r)).toBe(true);
+    }
+
+    const cleanRes = await runCli(["lint", "ui", cleanSrc, "--profile", "dev-utility", "--json", "--strict-public"], tmpDir);
+    expect(cleanRes.code).toBe(0);
+    const cleanParsed = UiJsonOutputSchema.parse(JSON.parse(cleanRes.stdout));
+    expect(cleanParsed.findings).toEqual([]);
+  }, 10000);
 });

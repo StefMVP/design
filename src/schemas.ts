@@ -76,11 +76,13 @@ export const TasteProfileBrandSchema = z
   })
   .passthrough();
 
-export const TasteProfileHierarchySchema = z.object({
-  focal_point: z.string().min(1),
-  header_style: z.string().min(1),
-  grouping: z.array(z.string()).default([]),
-});
+export const TasteProfileHierarchySchema = z
+  .object({
+    focal_point: z.string().min(1),
+    header_style: z.string().min(1),
+    grouping: z.array(z.string()).default([]),
+  })
+  .passthrough();
 
 export const TasteProfileAntiPatternsSchema = z.object({
   ban: z.array(z.string()).default([]),
@@ -99,15 +101,17 @@ export const TasteProfileBudgetsSchema = z
   })
   .catchall(z.union([z.boolean(), z.number(), z.string()]));
 
-export const TasteProfileSchema = z.object({
-  id: z.string().min(1),
-  mode: ProfileModeSchema,
-  intent: TasteProfileIntentSchema,
-  brand: TasteProfileBrandSchema.optional(),
-  hierarchy: TasteProfileHierarchySchema,
-  anti_patterns: TasteProfileAntiPatternsSchema,
-  budgets: TasteProfileBudgetsSchema.default({}),
-});
+export const TasteProfileSchema = z
+  .object({
+    id: z.string().min(1),
+    mode: ProfileModeSchema,
+    intent: TasteProfileIntentSchema,
+    brand: TasteProfileBrandSchema.optional(),
+    hierarchy: TasteProfileHierarchySchema,
+    anti_patterns: TasteProfileAntiPatternsSchema,
+    budgets: TasteProfileBudgetsSchema.default({}),
+  })
+  .passthrough();
 export type TasteProfile = z.infer<typeof TasteProfileSchema>;
 
 export const InlinePluginSpecSchema = z.object({
@@ -160,6 +164,7 @@ export const DomVideoInfoSchema = z.object({
 export const DomSnapshotSchema = z.object({
   url: z.string(),
   profile: z.string(),
+  html: z.string().optional(),
   viewport: z.object({
     width: z.number().int().positive(),
     height: z.number().int().positive(),

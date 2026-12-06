@@ -112,32 +112,161 @@ function classifyTarget(target: string, cwd: string): LintTarget {
   };
 }
 
+const STATIC_SLOP_RE =
+  /\b(this (panel|page|table|chart|view|section|card|tab) (shows|lists|compares|displays|contains)|here (we|you) (can )?(see|compare|show)|below (is|are|you)|lets you|allows you to|use this (panel|page|table|view))\b/i;
+const STRING_LITERAL_RE = /'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|`(?:[^`\\]|\\.)*`/g;
+const JSX_TEXT_RE = />([^<>]*)</g;
+const CSS_RULE_RE = /([^{}]+)\{([^{}]*)\}/g;
+
+function stripTsxCode(line: string): string {
+  const parts: string[] = [];
+  for (const m of line.matchAll(STRING_LITERAL_RE)) {
+    parts.push(m[0].slice(1, -1));
+  }
+  const noStr = line.replace(STRING_LITERAL_RE, "");
+  for (const m of noStr.matchAll(JSX_TEXT_RE)) {
+    if (m[1]) parts.push(m[1]);
+  }
+  const bare = noStr.replace(/\{[^{}]*\}/g, " ").trim();
+  if (bare && !/[<>{}();=]/.test(bare) && !/^[\w.]+:?$/.test(bare)) {
+    parts.push(bare);
+  }
+  return parts.join(" ");
+}
+
 function runStaticDirChecks(dirPath: string): Finding[] {
   const findings: Finding[] = [];
   const skipDirs = new Set(["node_modules", ".git", "dist", "build", ".next"]);
-  const sourceExts = new Set([".tsx", ".jsx", ".html", ".css"]);
+  const rawIdRe = new RegExp(RAW_UUID_SOURCE, "i");
 
   function walk(current: string): void {
-    for (const entry of readdirSync(current)) {
+    for (const entry of readdirSync(current).sort()) {
       if (skipDirs.has(entry)) continue;
       const full = join(current, entry);
       const st = statSync(full);
       if (st.isDirectory()) {
         walk(full);
-      } else if (sourceExts.has(extname(full).toLowerCase())) {
+        continue;
+      }
+      const ext = extname(full).toLowerCase();
+      if (ext === ".tsx" || ext === ".jsx" || ext === ".html") {
         const text = readFileSync(full, "utf8");
         const lines = text.split("\n");
         for (let i = 0; i < lines.length; i += 1) {
           const line = lines[i] ?? "";
-          if (/class(?:Name)?=["'][^"']*\beyebrow\b/i.test(line)) {
+          const trimmed = line.trim();
+          if (
+            trimmed.startsWith("//") ||
+            trimmed.startsWith("*") ||
+            trimmed.startsWith("/*") ||
+            trimmed.startsWith("import ")
+          ) {
+            continue;
+          }
+          const visibleText = stripTsxCode(line);
+          const middots = (visibleText.match(/·/g) ?? []).length;
+          if (middots >= 3) {
+            findings.push({
+              severity: "error",
+              rule: "middot-dump",
+              file: full,
+              line: i + 1,
+              message: `${middots} middots in one line: ${trimmed.slice(0, 90)}`,
+            });
+          }
+          if (/\.join\(\s*['"`]\s*[·|]\s*['"`]\s*\)/.test(line)) {
+            findings.push({
+              severity: "error",
+              rule: "middot-dump",
+              file: full,
+              line: i + 1,
+              message: `separator join builds an unbounded dump: ${trimmed.slice(0, 90)}`,
+            });
+          }
+          const pipes = (visibleText.match(/(?<!\|)\s\|\s(?!\|)/g) ?? []).length;
+          if (pipes >= 3) {
+            findings.push({
+              severity: "error",
+              rule: "pipe-dump",
+              file: full,
+              line: i + 1,
+              message: `${pipes} pipe separators in one line: ${trimmed.slice(0, 90)}`,
+            });
+          }
+          if (
+            /class(?:Name)?=["'][^"']*\beyebrow\b/i.test(line) ||
+            /class(?:Name)?=[^>]*\buppercase\b[^>]*\btracking-/.test(line)
+          ) {
             findings.push({
               severity: "error",
               rule: "eyebrow",
               file: full,
               line: i + 1,
-              message: "Eyebrow class detected in source markup",
+              message: `eyebrow kicker class in markup: ${trimmed.slice(0, 90)}`,
               fix_hint: "Remove eyebrow label and let heading hierarchy carry context",
             });
+          }
+          if (STATIC_SLOP_RE.test(visibleText)) {
+            findings.push({
+              severity: "error",
+              rule: "copy/no-caption-slop",
+              file: full,
+              line: i + 1,
+              message: `explanatory filler copy: ${trimmed.slice(0, 90)}`,
+            });
+          }
+          if (/<Panel\s+[^>]*title="[^"]*\([^)]{10,}\)/.test(line)) {
+            findings.push({
+              severity: "error",
+              rule: "parenthetical-title",
+              file: full,
+              line: i + 1,
+              message: `explanatory parenthetical in panel title: ${trimmed.slice(0, 90)}`,
+            });
+          }
+          const noStr = line.replace(STRING_LITERAL_RE, "");
+          for (const m of noStr.matchAll(JSX_TEXT_RE)) {
+            if (m[1] && rawIdRe.test(m[1])) {
+              findings.push({
+                severity: "error",
+                rule: "raw-id",
+                file: full,
+                line: i + 1,
+                message: `raw internal ID in visible text: ${trimmed.slice(0, 90)}`,
+              });
+            }
+          }
+        }
+      } else if (ext === ".css") {
+        const rawCss = readFileSync(full, "utf8");
+        const stripped = rawCss.replace(/\/\*[\s\S]*?\*\//g, (m) =>
+          "\n".repeat((m.match(/\n/g) ?? []).length),
+        );
+        for (const m of stripped.matchAll(CSS_RULE_RE)) {
+          const sel = (m[1] ?? "").trim();
+          const body = m[2] ?? "";
+          const offset = m.index ?? 0;
+          const ln = (stripped.slice(0, offset).match(/\n/g) ?? []).length + 1;
+          if (/\beyebrow\b/i.test(sel)) {
+            findings.push({
+              severity: "error",
+              rule: "eyebrow",
+              file: full,
+              line: ln,
+              message: `eyebrow selector: ${sel.slice(0, 60)}`,
+            });
+          }
+          if (/text-transform:\s*uppercase/i.test(body)) {
+            const ls = body.match(/letter-spacing:\s*([0-9.]+)(em|px)/i);
+            if (ls && Number(ls[1]) > 0) {
+              findings.push({
+                severity: "error",
+                rule: "eyebrow",
+                file: full,
+                line: ln,
+                message: `uppercase + tracking micro-kicker: ${sel.slice(0, 60)}`,
+              });
+            }
           }
         }
       }
@@ -321,7 +450,14 @@ export async function runDomLint(options: {
 
         if (el.tagName === "IMG") {
           const img = el as HTMLImageElement;
-          if (!img.complete || img.naturalWidth === 0) {
+          const r = img.getBoundingClientRect();
+          const inViewport =
+            r.bottom > 0 &&
+            r.top < window.innerHeight &&
+            r.right > 0 &&
+            r.left < window.innerWidth;
+          const deferredLazy = img.loading === "lazy" && !inViewport && !img.complete;
+          if (!deferredLazy && (!img.complete || img.naturalWidth === 0)) {
             faults.push(["broken-image", img.getAttribute("src") ?? "img"]);
           }
         }
@@ -604,10 +740,12 @@ export async function runDomLint(options: {
       };
     }, evalCfg);
 
+    const pageHtml = await page.content();
     const parsedEval = RawBrowserEvalSchema.parse(rawEval);
     const snapshot = DomSnapshotSchema.parse({
       url,
       profile: profileId,
+      html: pageHtml,
       viewport: { width: viewportWidth, height: viewportHeight },
       metrics: parsedEval.metrics,
       headers: parsedEval.headers,
