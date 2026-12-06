@@ -5,6 +5,18 @@ import type { Finding, PluginOutcome } from "./schemas.ts";
 
 const DEFAULT_MAX_INTRO_WORDS = 25;
 const DEFAULT_MAX_IMAGE_KB = 500;
+const DEFAULT_MAX_ANIMATED_IMAGE_KB = 1500;
+
+function isAnimatedImage(absPath: string, ext: string): boolean {
+  if (ext === ".gif") return true;
+  if (ext !== ".webp") return false;
+  try {
+    const buf = readFileSync(absPath).subarray(0, 64);
+    return buf.includes(Buffer.from("ANIM"));
+  } catch {
+    return false;
+  }
+}
 
 const UNSLOP_PATTERNS: readonly { readonly re: RegExp; readonly label: string }[] = [
   { re: /\bdelve into\b/i, label: "delve into" },
@@ -91,6 +103,10 @@ export async function lintReadme(options: {
     typeof ctx.projectConfig.rules?.readme_max_image_kb === "number"
       ? ctx.projectConfig.rules.readme_max_image_kb
       : DEFAULT_MAX_IMAGE_KB;
+  const maxAnimatedImageKb =
+    typeof ctx.projectConfig.rules?.readme_max_animated_image_kb === "number"
+      ? ctx.projectConfig.rules.readme_max_animated_image_kb
+      : DEFAULT_MAX_ANIMATED_IMAGE_KB;
 
   const raw = readFileSync(filePath, "utf8");
   const lines = raw.split("\n");
@@ -250,14 +266,18 @@ export async function lintReadme(options: {
     const ext = extname(absPath).toLowerCase();
     if (isImage && IMAGE_EXTS.has(ext)) {
       const sizeKb = statSync(absPath).size / 1024;
-      if (sizeKb > maxImageKb) {
+      const animated = isAnimatedImage(absPath, ext);
+      const limitKb = animated ? maxAnimatedImageKb : maxImageKb;
+      if (sizeKb > limitKb) {
         findings.push({
           severity: "error",
           rule: "readme/image-kb-budget",
           file: filePath,
           line: lineNum,
-          message: `local image "${cleaned}" is ${Math.round(sizeKb)} KB (max ${maxImageKb} KB)`,
-          fix_hint: "Compress or convert image to WebP to fit within the KB budget",
+          message: `local ${animated ? "animated " : ""}image "${cleaned}" is ${Math.round(sizeKb)} KB (max ${limitKb} KB)`,
+          fix_hint: animated
+            ? "Reduce FPS, duration, or dimensions to fit within the animated media KB budget"
+            : "Compress or convert image to WebP to fit within the KB budget",
         });
       }
       if (!isInsideThemedPicture(charPos)) {

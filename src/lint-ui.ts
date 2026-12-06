@@ -35,6 +35,7 @@ const RawContrastSampleSchema = z.object({
   text: z.string(),
   color: z.string(),
   bgStack: z.array(z.string()),
+  overBgImage: z.boolean().default(false),
   fontSizePx: z.number(),
   fontWeight: z.number(),
 });
@@ -286,6 +287,7 @@ function evaluateContrastSamples(
   const white: RgbaColor = { r: 255, g: 255, b: 255, a: 1 };
 
   for (const s of samples) {
+    if (s.overBgImage && s.bgStack.length === 0) continue;
     const fg = parseCssColor(s.color);
     if (!fg || fg.a < 0.05) continue;
 
@@ -328,8 +330,9 @@ export async function runDomLint(options: {
   readonly budget: ResolvedBudget;
   readonly viewportWidth: number;
   readonly viewportHeight: number;
+  readonly storageState?: string;
 }): Promise<{ readonly snapshot: DomSnapshot; readonly findings: readonly Finding[] }> {
-  const { url, fileLabel, profileId, budget, viewportWidth, viewportHeight } = options;
+  const { url, fileLabel, profileId, budget, viewportWidth, viewportHeight, storageState } = options;
   const browser = await launchChromium();
   const consoleErrors: string[] = [];
   const networkErrors: string[] = [];
@@ -338,6 +341,7 @@ export async function runDomLint(options: {
     const ctx = await browser.newContext({
       viewport: { width: viewportWidth, height: viewportHeight },
       deviceScaleFactor: 2,
+      ...(storageState ? { storageState } : {}),
     });
     const page = await ctx.newPage();
 
@@ -361,7 +365,12 @@ export async function runDomLint(options: {
       }
     });
 
-    await page.goto(url, { waitUntil: "networkidle" });
+    try {
+      await page.goto(url, { waitUntil: "networkidle", timeout: 15000 });
+    } catch {
+      await page.goto(url, { waitUntil: "load", timeout: 25000 });
+      await page.waitForTimeout(800);
+    }
     await page.waitForTimeout(200);
 
     const evalCfg = {
@@ -388,6 +397,7 @@ export async function runDomLint(options: {
         text: string;
         color: string;
         bgStack: string[];
+        overBgImage: boolean;
         fontSizePx: number;
         fontWeight: number;
       }[] = [];
@@ -411,17 +421,22 @@ export async function runDomLint(options: {
           .join("")
           .trim();
 
-      const bgStackFor = (el: Element): string[] => {
+      const bgStackFor = (el: Element): { stack: string[]; overBgImage: boolean } => {
         const stack: string[] = [];
+        let overBgImage = false;
         let cur: Element | null = el;
         while (cur) {
-          const bg = getComputedStyle(cur).backgroundColor;
+          const csCur = getComputedStyle(cur);
+          const bg = csCur.backgroundColor;
           if (bg && bg !== "rgba(0, 0, 0, 0)" && bg !== "transparent") {
             stack.push(bg);
           }
+          if (stack.length === 0 && csCur.backgroundImage && csCur.backgroundImage !== "none") {
+            overBgImage = true;
+          }
           cur = cur.parentElement;
         }
-        return stack;
+        return { stack, overBgImage };
       };
 
       const rgbToHue = (r: number, g: number, b: number): number | null => {
@@ -480,10 +495,12 @@ export async function runDomLint(options: {
           if (cfg.noCaptionSlop && slopRe.test(own)) {
             faults.push(["copy/no-caption-slop", `caption slop "${own.slice(0, 60)}"`]);
           }
+          const bgInfo = bgStackFor(el);
           contrastSamples.push({
             text: own.slice(0, 60),
             color: cs.color,
-            bgStack: bgStackFor(el),
+            bgStack: bgInfo.stack,
+            overBgImage: bgInfo.overBgImage,
             fontSizePx: fsPx,
             fontWeight: fw,
           });
@@ -796,6 +813,7 @@ export async function lintUi(options: {
   readonly target: string;
   readonly cwd: string;
   readonly profile?: string;
+  readonly storageState?: string;
   readonly viewportWidth: number;
   readonly viewportHeight: number;
   readonly strictPublic: boolean;
@@ -821,6 +839,7 @@ export async function lintUi(options: {
         budget,
         viewportWidth: options.viewportWidth,
         viewportHeight: options.viewportHeight,
+        storageState: options.storageState ? resolve(options.cwd, options.storageState) : undefined,
       });
       snapshot = dom.snapshot;
       findings.push(...dom.findings);

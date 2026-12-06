@@ -11,6 +11,7 @@ type CliCommand =
       readonly kind: "lint-ui";
       readonly target: string;
       readonly profile?: string;
+      readonly storageState?: string;
       readonly vw: number;
       readonly vh: number;
       readonly json: boolean;
@@ -51,7 +52,7 @@ type CliCommand =
 const HELP_TEXT = `design — mechanical UI, README, and HTML report linter
 
 Usage:
-  design lint ui <url-or-file> [--profile NAME] [--vw W] [--vh H] [--json] [--strict-public]
+  design lint ui <url-or-file> [--profile NAME] [--storage-state FILE] [--vw W] [--vh H] [--json] [--strict-public]
   design lint readme <path-or-repo> [--json] [--strict-public]
   design lint report <file> [--json] [--strict-public]
   design context [--profile NAME] [--target ui|readme|report] [--strict-public] [--json]
@@ -92,6 +93,7 @@ export function parseArgs(argv: readonly string[]): CliCommand {
     if (sub === "ui") {
       let target = "";
       let profile: string | undefined;
+      let storageState: string | undefined;
       let vw = 1440;
       let vh = 900;
       let json = false;
@@ -101,6 +103,9 @@ export function parseArgs(argv: readonly string[]): CliCommand {
         const a = rest[i] ?? "";
         if (a === "--profile") {
           profile = parseFlagValue(rest, i, a);
+          i += 1;
+        } else if (a === "--storage-state") {
+          storageState = parseFlagValue(rest, i, a);
           i += 1;
         } else if (a === "--vw") {
           vw = parseIntFlag(parseFlagValue(rest, i, a), a);
@@ -123,7 +128,7 @@ export function parseArgs(argv: readonly string[]): CliCommand {
       if (!target) {
         throw new Error("Usage: design lint ui <url-or-file> [--profile NAME] [--vw W] [--vh H] [--json] [--strict-public]");
       }
-      return { kind: "lint-ui", target, profile, vw, vh, json, strictPublic };
+      return { kind: "lint-ui", target, profile, storageState, vw, vh, json, strictPublic };
     }
 
     if (sub === "readme") {
@@ -280,6 +285,7 @@ async function main(): Promise<void> {
           target: command.target,
           cwd,
           profile: command.profile,
+          storageState: command.storageState,
           viewportWidth: command.vw,
           viewportHeight: command.vh,
           strictPublic: command.strictPublic,
