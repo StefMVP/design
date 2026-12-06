@@ -360,10 +360,15 @@ async function invokeLintPlugin(options: {
     }
 
     const pluginId = parsed.data.plugin_id.length > 0 ? parsed.data.plugin_id : plugin.id;
-    const findings: Finding[] = parsed.data.findings.map((f) => ({
-      ...f,
-      plugin_id: f.plugin_id ?? pluginId,
-    }));
+    const seenKeys = new Set<string>();
+    const findings: Finding[] = [];
+    for (const f of parsed.data.findings) {
+      const normalized = { ...f, plugin_id: f.plugin_id ?? pluginId };
+      const key = `${normalized.plugin_id}|${normalized.rule}|${normalized.message}`;
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      findings.push(normalized);
+    }
 
     if (findings.length === 0 && exitCode === 0) {
       return { status: "passed", plugin_id: pluginId };
