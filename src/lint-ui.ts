@@ -12,12 +12,13 @@ import {
   type RgbaColor,
 } from "./contrast.ts";
 import { resolveDesignContext, runLintPlugins } from "./plugins.ts";
-import { resolveBudget, type ResolvedBudget } from "./profiles.ts";
+import { resolveBudget, VIEWPORT_DIMENSIONS, type ResolvedBudget } from "./profiles.ts";
 import {
   DomSnapshotSchema,
   type DomSnapshot,
   type Finding,
   type PluginOutcome,
+  type ViewportPreset,
 } from "./schemas.ts";
 
 const CAPTION_SLOP_SOURCE =
@@ -84,6 +85,7 @@ const RawBrowserEvalSchema = z.object({
 export interface UiLintResult {
   readonly target: string;
   readonly profile: string;
+  readonly viewports: readonly string[];
   readonly strict_public: boolean;
   readonly snapshot: DomSnapshot | null;
   readonly findings: readonly Finding[];
@@ -323,73 +325,93 @@ function evaluateContrastSamples(
   return findings;
 }
 
-export async function runDomLint(options: {
+export interface ViewportSpec {
+  readonly label: string;
+  readonly width: number;
+  readonly height: number;
+}
+
+const VIEWPORT_SCOPED_RULES = new Set([
+  "overflow-x",
+  "utility/header-height-cap",
+  "layout/no-toolbar-wrap",
+  "layout/sibling-button-ratio",
+  "layout/logo-min-ink-height",
+  "mobile/header-height-cap",
+  "mobile/tap-target-size",
+]);
+
+export async function runDomLintViewports(options: {
   readonly url: string;
   readonly fileLabel: string;
   readonly profileId: string;
   readonly budget: ResolvedBudget;
-  readonly viewportWidth: number;
-  readonly viewportHeight: number;
+  readonly viewports: readonly ViewportSpec[];
   readonly storageState?: string;
 }): Promise<{ readonly snapshot: DomSnapshot; readonly findings: readonly Finding[] }> {
-  const { url, fileLabel, profileId, budget, viewportWidth, viewportHeight, storageState } = options;
+  const { url, fileLabel, profileId, budget, viewports, storageState } = options;
   const browser = await launchChromium();
-  const consoleErrors: string[] = [];
-  const networkErrors: string[] = [];
+  let primarySnapshot: DomSnapshot | null = null;
+  const allFindings: Finding[] = [];
+  const seenKeys = new Set<string>();
 
   try {
-    const ctx = await browser.newContext({
-      viewport: { width: viewportWidth, height: viewportHeight },
-      deviceScaleFactor: 2,
-      ...(storageState ? { storageState } : {}),
-    });
-    const page = await ctx.newPage();
+    for (const vp of viewports) {
+      const consoleErrors: string[] = [];
+      const networkErrors: string[] = [];
+      const ctx = await browser.newContext({
+        viewport: { width: vp.width, height: vp.height },
+        deviceScaleFactor: 2,
+        ...(storageState ? { storageState } : {}),
+      });
+      const page = await ctx.newPage();
 
-    page.on("console", (msg) => {
-      if (msg.type() === "error") {
-        consoleErrors.push(msg.text().slice(0, 180));
+      page.on("console", (msg) => {
+        if (msg.type() === "error") {
+          consoleErrors.push(msg.text().slice(0, 180));
+        }
+      });
+      page.on("pageerror", (err) => {
+        consoleErrors.push(String(err).slice(0, 180));
+      });
+      page.on("requestfailed", (req) => {
+        const errText = req.failure()?.errorText ?? "";
+        if (!errText.includes("ERR_ABORTED")) {
+          networkErrors.push(`${req.url()} ${errText}`.trim());
+        }
+      });
+      page.on("response", (res) => {
+        if (res.status() >= 400) {
+          networkErrors.push(`${res.status()} ${res.url()}`);
+        }
+      });
+
+      try {
+        await page.goto(url, { waitUntil: "networkidle", timeout: 15000 });
+      } catch {
+        await page.goto(url, { waitUntil: "load", timeout: 25000 });
+        await page.waitForTimeout(800);
       }
-    });
-    page.on("pageerror", (err) => {
-      consoleErrors.push(String(err).slice(0, 180));
-    });
-    page.on("requestfailed", (req) => {
-      const errText = req.failure()?.errorText ?? "";
-      if (!errText.includes("ERR_ABORTED")) {
-        networkErrors.push(`${req.url()} ${errText}`.trim());
-      }
-    });
-    page.on("response", (res) => {
-      if (res.status() >= 400) {
-        networkErrors.push(`${res.status()} ${res.url()}`);
-      }
-    });
+      await page.waitForTimeout(200);
 
-    try {
-      await page.goto(url, { waitUntil: "networkidle", timeout: 15000 });
-    } catch {
-      await page.goto(url, { waitUntil: "load", timeout: 25000 });
-      await page.waitForTimeout(800);
-    }
-    await page.waitForTimeout(200);
+      const evalCfg = {
+        isMobile: vp.width <= 480,
+        maxHeaderH: budget.maxHeaderHeightPx,
+        maxFontPx: budget.maxFontSizePx,
+        minContentW: vp.width <= 480 ? 0 : budget.minContentWidthPx,
+        maxHues: budget.maxHueBuckets,
+        maxBtnRatio: budget.maxSiblingButtonRatio,
+        noKpiRow: budget.flags.has("no-kpi-card-row"),
+        noDecoHeaderPhoto: budget.flags.has("no-decorative-header-photo"),
+        noCaptionSlop: budget.flags.has("no-caption-slop"),
+        reqVisual: budget.flags.has("require-structural-visual"),
+        noEyebrows: budget.flags.has("no-eyebrows"),
+        checkTabularNums: budget.flags.has("tabular-nums"),
+        slopSrc: CAPTION_SLOP_SOURCE,
+        rawIdSrc: RAW_UUID_SOURCE,
+      };
 
-    const evalCfg = {
-      maxHeaderH: budget.maxHeaderHeightPx,
-      maxFontPx: budget.maxFontSizePx,
-      minContentW: budget.minContentWidthPx,
-      maxHues: budget.maxHueBuckets,
-      maxBtnRatio: budget.maxSiblingButtonRatio,
-      noKpiRow: budget.flags.has("no-kpi-card-row"),
-      noDecoHeaderPhoto: budget.flags.has("no-decorative-header-photo"),
-      noCaptionSlop: budget.flags.has("no-caption-slop"),
-      reqVisual: budget.flags.has("require-structural-visual"),
-      noEyebrows: budget.flags.has("no-eyebrows"),
-      checkTabularNums: budget.flags.has("tabular-nums"),
-      slopSrc: CAPTION_SLOP_SOURCE,
-      rawIdSrc: RAW_UUID_SOURCE,
-    };
-
-    const rawEval: unknown = await page.evaluate((cfg) => {
+      const rawEval: unknown = await page.evaluate((cfg) => {
       const slopRe = new RegExp(cfg.slopSrc, "i");
       const rawIdRe = new RegExp(cfg.rawIdSrc, "i");
       const faults: [string, string][] = [];
@@ -655,21 +677,48 @@ export async function runDomLint(options: {
         }
       }
 
-      // 4b. Single-row toolbar discipline (no accidental wrap onto 2+ rows)
-      for (const bar of document.querySelectorAll(".toolbar, [role=toolbar], .filter-bar")) {
-        if (!visible(bar)) continue;
-        const barRect = bar.getBoundingClientRect();
-        if (barRect.top > 240) continue;
-        const kids = [...bar.children].filter(visible);
-        if (kids.length >= 2) {
-          const tops = kids.map((k) => k.getBoundingClientRect().top);
-          const spanY = Math.max(...tops) - Math.min(...tops);
-          if (spanY > 18 || barRect.height > 54) {
+      // 4b. Single-row toolbar discipline (desktop/tablet) + mobile tap targets / compact header
+      if (!cfg.isMobile) {
+        for (const bar of document.querySelectorAll(".toolbar, [role=toolbar], .filter-bar")) {
+          if (!visible(bar)) continue;
+          const barRect = bar.getBoundingClientRect();
+          if (barRect.top > 240) continue;
+          const kids = [...bar.children].filter(visible);
+          if (kids.length >= 2) {
+            const tops = kids.map((k) => k.getBoundingClientRect().top);
+            const spanY = Math.max(...tops) - Math.min(...tops);
+            if (spanY > 18 || barRect.height > 54) {
+              faults.push([
+                "layout/no-toolbar-wrap",
+                `toolbar wrapped onto multiple rows (${Math.round(barRect.height)}px tall, ${Math.round(spanY)}px vertical spread); keep controls on one row and move overflow into a popover`,
+              ]);
+            }
+          }
+        }
+      } else {
+        for (const h of headerEls) {
+          const r = h.getBoundingClientRect();
+          if (r.top < 120 && r.height > 72) {
             faults.push([
-              "layout/no-toolbar-wrap",
-              `toolbar wrapped onto multiple rows (${Math.round(barRect.height)}px tall, ${Math.round(spanY)}px vertical spread); keep controls on one row and move overflow into a popover`,
+              "mobile/header-height-cap",
+              `mobile header height ${Math.round(r.height)}px > 72px (collapse desktop nav links on mobile)`,
             ]);
           }
+        }
+        const crampedControls: string[] = [];
+        for (const ctrl of document.querySelectorAll("main button, main select")) {
+          if (!visible(ctrl)) continue;
+          const r = ctrl.getBoundingClientRect();
+          if (r.height > 0 && r.height < 28) {
+            const txt = (ctrl.textContent ?? "").trim().slice(0, 24) || ctrl.tagName.toLowerCase();
+            crampedControls.push(`"${txt}" (${Math.round(r.height)}px)`);
+          }
+        }
+        if (crampedControls.length > 0) {
+          faults.push([
+            "mobile/tap-target-size",
+            `${crampedControls.length} mobile control(s) < 28px tall: ${crampedControls.slice(0, 3).join(", ")}`,
+          ]);
         }
       }
 
@@ -852,56 +901,118 @@ export async function runDomLint(options: {
       };
     }, evalCfg);
 
-    const pageHtml = await page.content();
-    const parsedEval = RawBrowserEvalSchema.parse(rawEval);
-    const snapshot = DomSnapshotSchema.parse({
-      url,
-      profile: profileId,
-      html: pageHtml,
-      viewport: { width: viewportWidth, height: viewportHeight },
-      metrics: parsedEval.metrics,
-      headers: parsedEval.headers,
-      images: parsedEval.images,
-      videos: parsedEval.videos,
-      consoleErrors,
-      networkErrors,
-    });
+      const pageHtml = await page.content();
+      const parsedEval = RawBrowserEvalSchema.parse(rawEval);
+      const snapshot = DomSnapshotSchema.parse({
+        url,
+        profile: profileId,
+        html: pageHtml,
+        viewport: { width: vp.width, height: vp.height },
+        metrics: parsedEval.metrics,
+        headers: parsedEval.headers,
+        images: parsedEval.images,
+        videos: parsedEval.videos,
+        consoleErrors,
+        networkErrors,
+      });
+      if (!primarySnapshot) {
+        primarySnapshot = snapshot;
+      }
 
-    const findings: Finding[] = [];
-    for (const msg of consoleErrors) {
-      findings.push({
-        severity: "error",
-        rule: "console-error",
-        file: fileLabel,
-        line: 0,
-        message: msg,
-      });
-    }
-    for (const msg of networkErrors) {
-      findings.push({
-        severity: "error",
-        rule: "console-error",
-        file: fileLabel,
-        line: 0,
-        message: `network failure: ${msg}`,
-      });
-    }
-    for (const [rule, message] of parsedEval.faults) {
-      findings.push({
-        severity: "error",
-        rule,
-        file: fileLabel,
-        line: 0,
-        message,
-      });
-    }
-    findings.push(...evaluateContrastSamples(parsedEval.contrastSamples, fileLabel));
+      const tag = viewports.length > 1 ? `[${vp.label} ${vp.width}x${vp.height}] ` : "";
+      const pushFinding = (f: Finding): void => {
+        const prefix = VIEWPORT_SCOPED_RULES.has(f.rule) ? tag : "";
+        const msg = `${prefix}${f.message}`;
+        const key = `${f.rule}|${msg}`;
+        if (seenKeys.has(key)) return;
+        seenKeys.add(key);
+        allFindings.push({ ...f, message: msg });
+      };
 
-    await ctx.close();
-    return { snapshot, findings };
+      for (const msg of consoleErrors) {
+        pushFinding({
+          severity: "error",
+          rule: "console-error",
+          file: fileLabel,
+          line: 0,
+          message: msg,
+        });
+      }
+      for (const msg of networkErrors) {
+        pushFinding({
+          severity: "error",
+          rule: "console-error",
+          file: fileLabel,
+          line: 0,
+          message: `network failure: ${msg}`,
+        });
+      }
+      for (const [rule, message] of parsedEval.faults) {
+        pushFinding({
+          severity: "error",
+          rule,
+          file: fileLabel,
+          line: 0,
+          message,
+        });
+      }
+      for (const cf of evaluateContrastSamples(parsedEval.contrastSamples, fileLabel)) {
+        pushFinding(cf);
+      }
+
+      await ctx.close();
+    }
+
+    if (!primarySnapshot) {
+      throw new Error("No viewports were evaluated");
+    }
+    return { snapshot: primarySnapshot, findings: allFindings };
   } finally {
     await browser.close();
   }
+}
+
+export async function runDomLint(options: {
+  readonly url: string;
+  readonly fileLabel: string;
+  readonly profileId: string;
+  readonly budget: ResolvedBudget;
+  readonly viewportWidth: number;
+  readonly viewportHeight: number;
+  readonly storageState?: string;
+}): Promise<{ readonly snapshot: DomSnapshot; readonly findings: readonly Finding[] }> {
+  return runDomLintViewports({
+    url: options.url,
+    fileLabel: options.fileLabel,
+    profileId: options.profileId,
+    budget: options.budget,
+    storageState: options.storageState,
+    viewports: [
+      {
+        label: options.viewportWidth <= 480 ? "mobile" : options.viewportWidth <= 900 ? "tablet" : "desktop",
+        width: options.viewportWidth,
+        height: options.viewportHeight,
+      },
+    ],
+  });
+}
+
+function resolveViewports(
+  explicitViewports: readonly ViewportPreset[] | undefined,
+  vw: number | undefined,
+  vh: number | undefined,
+  budget: ResolvedBudget,
+): ViewportSpec[] {
+  if (explicitViewports && explicitViewports.length > 0) {
+    return explicitViewports.map((label) => ({ label, ...VIEWPORT_DIMENSIONS[label] }));
+  }
+  if (vw !== undefined || vh !== undefined) {
+    const width = vw ?? 1440;
+    const height = vh ?? 900;
+    const label = width <= 480 ? "mobile" : width <= 900 ? "tablet" : "desktop";
+    return [{ label, width, height }];
+  }
+  return budget.viewports.map((label) => ({ label, ...VIEWPORT_DIMENSIONS[label] }));
 }
 
 export async function lintUi(options: {
@@ -909,8 +1020,9 @@ export async function lintUi(options: {
   readonly cwd: string;
   readonly profile?: string;
   readonly storageState?: string;
-  readonly viewportWidth: number;
-  readonly viewportHeight: number;
+  readonly viewports?: readonly ViewportPreset[];
+  readonly viewportWidth?: number;
+  readonly viewportHeight?: number;
   readonly strictPublic: boolean;
 }): Promise<UiLintResult> {
   const classified = classifyTarget(options.target, options.cwd);
@@ -920,6 +1032,12 @@ export async function lintUi(options: {
   });
   const selected = selectProfile(ctx, options.profile, "ui");
   const budget = resolveBudget(selected.profile);
+  const resolvedViewports = resolveViewports(
+    options.viewports,
+    options.viewportWidth,
+    options.viewportHeight,
+    budget,
+  );
 
   const findings: Finding[] = [];
   let snapshot: DomSnapshot | null = null;
@@ -927,13 +1045,12 @@ export async function lintUi(options: {
 
   switch (classified.kind) {
     case "url": {
-      const dom = await runDomLint({
+      const dom = await runDomLintViewports({
         url: classified.url,
         fileLabel: classified.display,
         profileId: selected.profile.id,
         budget,
-        viewportWidth: options.viewportWidth,
-        viewportHeight: options.viewportHeight,
+        viewports: resolvedViewports,
         storageState: options.storageState ? resolve(options.cwd, options.storageState) : undefined,
       });
       snapshot = dom.snapshot;
@@ -942,13 +1059,12 @@ export async function lintUi(options: {
       break;
     }
     case "html-file": {
-      const dom = await runDomLint({
+      const dom = await runDomLintViewports({
         url: classified.url,
         fileLabel: classified.filePath,
         profileId: selected.profile.id,
         budget,
-        viewportWidth: options.viewportWidth,
-        viewportHeight: options.viewportHeight,
+        viewports: resolvedViewports,
       });
       snapshot = dom.snapshot;
       findings.push(...dom.findings);
@@ -959,13 +1075,12 @@ export async function lintUi(options: {
       findings.push(...runStaticDirChecks(classified.dirPath));
       files = [classified.dirPath];
       if (classified.htmlPath) {
-        const dom = await runDomLint({
+        const dom = await runDomLintViewports({
           url: pathToFileURL(classified.htmlPath).href,
           fileLabel: classified.htmlPath,
           profileId: selected.profile.id,
           budget,
-          viewportWidth: options.viewportWidth,
-          viewportHeight: options.viewportHeight,
+          viewports: resolvedViewports,
         });
         snapshot = dom.snapshot;
         findings.push(...dom.findings);
@@ -990,6 +1105,7 @@ export async function lintUi(options: {
   return {
     target: options.target,
     profile: selected.profile.id,
+    viewports: resolvedViewports.map((v) => `${v.label}:${v.width}x${v.height}`),
     strict_public: ctx.strictPublic,
     snapshot,
     findings,

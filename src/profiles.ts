@@ -1,4 +1,12 @@
-import type { TasteProfile } from "./schemas.ts";
+import type { TasteProfile, ViewportPreset } from "./schemas.ts";
+
+export const VIEWPORT_DIMENSIONS: Readonly<
+  Record<ViewportPreset, { readonly width: number; readonly height: number }>
+> = {
+  desktop: { width: 1440, height: 900 },
+  tablet: { width: 768, height: 1024 },
+  mobile: { width: 390, height: 844 },
+};
 
 export type BudgetFlag =
   | "tabular-nums"
@@ -9,6 +17,7 @@ export type BudgetFlag =
   | "no-eyebrows";
 
 export interface ResolvedBudget {
+  readonly viewports: readonly ViewportPreset[];
   readonly maxHeaderHeightPx: number;
   readonly maxFontSizePx: number;
   readonly minContentWidthPx: number;
@@ -214,7 +223,15 @@ export function resolveBudget(profile: TasteProfile): ResolvedBudget {
   const defaultMaxHues = profile.mode === "domain-media" ? 3 : 2;
   const defaultMaxBtnRatio = profile.mode === "editorial" ? 3.0 : 2.4;
 
+  const defaultViewports: readonly ViewportPreset[] =
+    profile.id === "mobile-triage"
+      ? ["mobile"]
+      : profile.mode === "report" || profile.mode === "editorial"
+        ? ["desktop"]
+        : ["desktop", "mobile"];
+
   return {
+    viewports: b.viewports ?? defaultViewports,
     maxHeaderHeightPx: b.max_header_height_px ?? defaultMaxHeader,
     maxFontSizePx: b.max_font_size_px ?? defaultMaxFont,
     minContentWidthPx: b.min_content_width_px ?? defaultMinWidth,

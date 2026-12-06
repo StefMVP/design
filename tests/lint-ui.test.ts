@@ -197,6 +197,7 @@ describe("design lint ui (real Chromium)", () => {
 <head>
 <meta charset="utf-8" />
 <style>
+  * { box-sizing: border-box; }
   body { margin: 0; font-family: system-ui, sans-serif; background: #ffffff; color: #161614; font-size: 14px; }
   header { height: 52px; padding: 12px 24px; border-bottom: 1px solid #d4d0c5; }
   header h1 { margin: 0; font-size: 18px; }
@@ -342,5 +343,37 @@ describe("design lint ui (real Chromium)", () => {
     const goodRes = await runCli(["lint", "ui", goodChromeHtml, "--profile", "dev-utility", "--json", "--strict-public"], tmpDir);
     expect(goodRes.code).toBe(0);
     expect(UiJsonOutputSchema.parse(JSON.parse(goodRes.stdout)).findings).toEqual([]);
+  }, 20000);
+
+  test("responsive default checks both desktop and mobile automatically and catches desktop-only overflow", async () => {
+    const desktopOnlyHtml = join(tmpDir, "desktop-only.html");
+    writeFileSync(
+      desktopOnlyHtml,
+      `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><style>
+  body { margin: 0; font-family: system-ui, sans-serif; background: #fff; color: #161614; font-size: 14px; }
+  header { padding: 12px 16px; border-bottom: 1px solid #d4d0c5; display: flex; flex-wrap: wrap; gap: 16px; }
+  header a { color: #161614; text-decoration: none; width: 120px; }
+  .fixed-table { width: 960px; padding: 16px; }
+</style></head>
+<body>
+  <header>
+    <a href="#">Overview</a><a href="#">Alerts</a><a href="#">Reports</a>
+    <a href="#">Scorecard</a><a href="#">Labor</a><a href="#">Video</a>
+  </header>
+  <main><div class="fixed-table">Wide unstacked desktop table</div></main>
+</body>
+</html>`,
+      "utf8",
+    );
+
+    const res = await runCli(["lint", "ui", desktopOnlyHtml, "--profile", "dev-utility", "--json", "--strict-public"], tmpDir);
+    expect(res.code).toBe(1);
+    const json = JSON.parse(res.stdout) as { viewports: string[]; findings: { rule: string; message: string }[] };
+    expect(json.viewports).toEqual(["desktop:1440x900", "mobile:390x844"]);
+    const rules = new Set(json.findings.map((f) => f.rule));
+    expect(rules.has("overflow-x")).toBe(true);
+    expect(rules.has("mobile/header-height-cap")).toBe(true);
   }, 20000);
 });

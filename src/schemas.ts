@@ -88,10 +88,14 @@ export const TasteProfileAntiPatternsSchema = z.object({
   ban: z.array(z.string()).default([]),
 });
 
+export const ViewportPresetSchema = z.enum(["desktop", "tablet", "mobile"]);
+export type ViewportPreset = z.infer<typeof ViewportPresetSchema>;
+
 export const TasteProfileBudgetsSchema = z
   .object({
     theme: z.string().optional(),
     mode: z.string().optional(),
+    viewports: z.array(ViewportPresetSchema).min(1).optional(),
     max_header_height_px: z.number().positive().optional(),
     max_font_size_px: z.number().positive().optional(),
     min_content_width_px: z.number().nonnegative().optional(),
@@ -99,7 +103,7 @@ export const TasteProfileBudgetsSchema = z
     max_sibling_button_ratio: z.number().positive().optional(),
     max_copy_words: z.number().int().positive().optional(),
   })
-  .catchall(z.union([z.boolean(), z.number(), z.string()]));
+  .catchall(z.union([z.boolean(), z.number(), z.string(), z.array(z.string())]));
 
 export const TasteProfileSchema = z
   .object({
