@@ -41,6 +41,20 @@ export const PluginManifestSchema = z.object({
   hosts: z.array(z.string().min(1)).default([]),
   capabilities: z.array(z.string().min(1)).default([]),
   lint: PluginLintSpecSchema.optional(),
+  prompt: z
+    .object({
+      brief: z.string().min(1).optional(),
+    })
+    .optional(),
+  rules: z
+    .object({
+      profiles: z.array(z.string().min(1)).optional(),
+      profile: z.string().min(1).optional(),
+      stylesheet: z.string().min(1).optional(),
+      viewer: z.string().min(1).optional(),
+    })
+    .passthrough()
+    .optional(),
   profiles_dir: z.string().optional(),
   assets: z.record(z.string(), z.string()).optional(),
 });

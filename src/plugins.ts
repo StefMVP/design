@@ -24,6 +24,7 @@ export interface DiscoveredPlugin {
   readonly dir: string;
   readonly capabilities: readonly string[];
   readonly lint: { readonly cmd: readonly string[]; readonly hooks: readonly string[] } | null;
+  readonly briefPath: string | null;
   readonly assets: Readonly<Record<string, string>>;
 }
 
@@ -137,6 +138,16 @@ function loadPluginDir(
       assets[`${m.id}.${k}`] = resolved;
     }
   }
+  if (m.rules?.stylesheet) {
+    const resolved = isAbsolute(m.rules.stylesheet) ? m.rules.stylesheet : resolve(dir, m.rules.stylesheet);
+    resolvedAssets.stylesheet = resolved;
+    assets[`${m.id}.stylesheet`] = resolved;
+  }
+  const briefPath = m.prompt?.brief
+    ? isAbsolute(m.prompt.brief)
+      ? m.prompt.brief
+      : resolve(dir, m.prompt.brief)
+    : null;
 
   return {
     id: m.id,
@@ -145,6 +156,7 @@ function loadPluginDir(
     dir,
     capabilities: m.capabilities,
     lint: m.lint ?? null,
+    briefPath,
     assets: resolvedAssets,
   };
 }
@@ -252,6 +264,7 @@ export function resolveDesignContext(options: {
       dir: repoRoot,
       capabilities: ["lint"],
       lint: { cmd: spec.cmd, hooks: spec.hooks },
+      briefPath: null,
       assets: {},
     });
   }
@@ -391,7 +404,7 @@ export async function runLintPlugins(options: {
       });
       continue;
     }
-    if (!plugin.lint.hooks.includes(hook)) {
+    if (plugin.lint.hooks.length > 0 && !plugin.lint.hooks.includes(hook)) {
       outcomes.push({
         status: "skipped",
         plugin_id: plugin.id,

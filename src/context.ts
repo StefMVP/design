@@ -33,6 +33,7 @@ export interface ContextOutput {
     readonly scope: string;
     readonly version: string;
     readonly hooks: readonly string[];
+    readonly brief_path: string | null;
   }[];
   readonly plugin_assets: Readonly<Record<string, string>>;
 }
@@ -117,6 +118,7 @@ export function buildContextOutput(options: {
       scope: p.scope,
       version: p.version,
       hooks: p.lint?.hooks ?? [],
+      brief_path: p.briefPath,
     })),
     plugin_assets: ctx.assetPaths,
   };
@@ -153,6 +155,11 @@ export function formatContextText(out: ContextOutput): string {
     lines.push(
       `plugins (${out.active_plugins.length}): ${out.active_plugins.map((pl) => `${pl.id}[${pl.scope}]`).join(", ")}`,
     );
+    for (const pl of out.active_plugins) {
+      if (pl.brief_path) {
+        lines.push(`  brief(${pl.id}): ${pl.brief_path}`);
+      }
+    }
   } else {
     lines.push("plugins (0): none");
   }
