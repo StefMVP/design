@@ -523,7 +523,7 @@ export async function runDomLint(options: {
           }
         }
 
-        if (el.tagName !== "IMG" && el.tagName !== "VIDEO" && el.tagName !== "SVG") {
+        if (el.tagName !== "IMG" && el.tagName !== "VIDEO" && !el.closest("svg")) {
           for (const colorStr of [cs.color, cs.backgroundColor, cs.borderTopColor]) {
             const m = colorStr.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/);
             if (!m) continue;
@@ -650,6 +650,101 @@ export async function runDomLint(options: {
             faults.push([
               "layout/sibling-button-ratio",
               `sibling buttons ${Math.round(w0)}px vs ${Math.round(w1)}px (${ratio.toFixed(2)}x > ${cfg.maxBtnRatio}x)`,
+            ]);
+          }
+        }
+      }
+
+      // 4b. Single-row toolbar discipline (no accidental wrap onto 2+ rows)
+      for (const bar of document.querySelectorAll(".toolbar, [role=toolbar], .filter-bar")) {
+        if (!visible(bar)) continue;
+        const barRect = bar.getBoundingClientRect();
+        if (barRect.top > 240) continue;
+        const kids = [...bar.children].filter(visible);
+        if (kids.length >= 2) {
+          const tops = kids.map((k) => k.getBoundingClientRect().top);
+          const spanY = Math.max(...tops) - Math.min(...tops);
+          if (spanY > 18 || barRect.height > 54) {
+            faults.push([
+              "layout/no-toolbar-wrap",
+              `toolbar wrapped onto multiple rows (${Math.round(barRect.height)}px tall, ${Math.round(spanY)}px vertical spread); keep controls on one row and move overflow into a popover`,
+            ]);
+          }
+        }
+      }
+
+      // 4c. Header logo visible ink height (catch padded SVGs or comically tiny marks)
+      for (const el of document.querySelectorAll(
+        "header svg, .topbar svg, header img, .topbar img",
+      )) {
+        if (!visible(el)) continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.top > 100 || rect.left > 280) continue;
+        const alt = (el.getAttribute("alt") ?? "").toLowerCase();
+        const cls = (typeof el.className === "string" ? el.className : "").toLowerCase();
+        const src = (el.getAttribute("src") ?? "").toLowerCase();
+        const isLogo =
+          Boolean(el.closest(".brand, .brand-logo, .logo, a")) ||
+          /logo|brand|wordmark/.test(`${alt} ${cls} ${src}`);
+        if (!isLogo) continue;
+        if (el.tagName.toLowerCase() === "svg") {
+          const svg = el as SVGSVGElement;
+          const vb = svg.viewBox?.baseVal;
+          let inkH = rect.height;
+          if (vb && vb.height > 0) {
+            try {
+              const bb = svg.getBBox();
+              if (bb.height > 0) {
+                inkH = rect.height * (bb.height / vb.height);
+              }
+            } catch {
+              // ignore getBBox errors on hidden subtrees
+            }
+          }
+          if (inkH < 18) {
+            faults.push([
+              "layout/logo-min-ink-height",
+              `header logo visible ink height ${inkH.toFixed(1)}px < 18px min (box ${Math.round(rect.height)}px; crop SVG viewBox whitespace or increase size)`,
+            ]);
+          }
+        } else if (el.tagName === "IMG") {
+          const img = el as HTMLImageElement;
+          let inkH = rect.height;
+          if (img.complete && img.naturalWidth > 0 && rect.width > 0 && rect.height > 0) {
+            try {
+              const cw = Math.max(1, Math.round(rect.width));
+              const ch = Math.max(1, Math.round(rect.height));
+              const canvas = document.createElement("canvas");
+              canvas.width = cw;
+              canvas.height = ch;
+              const c2d = canvas.getContext("2d");
+              if (c2d) {
+                c2d.drawImage(img, 0, 0, cw, ch);
+                const data = c2d.getImageData(0, 0, cw, ch).data;
+                let minY = ch;
+                let maxY = -1;
+                for (let y = 0; y < ch; y += 1) {
+                  for (let x = 0; x < cw; x += 1) {
+                    const a = data[(y * cw + x) * 4 + 3] ?? 0;
+                    if (a > 24) {
+                      if (y < minY) minY = y;
+                      if (y > maxY) maxY = y;
+                      break;
+                    }
+                  }
+                }
+                if (maxY >= minY) {
+                  inkH = maxY - minY + 1;
+                }
+              }
+            } catch {
+              // Cross-origin image without CORS: fall back to rendered box height.
+            }
+          }
+          if (inkH < 18) {
+            faults.push([
+              "layout/logo-min-ink-height",
+              `header logo visible ink height ${inkH.toFixed(1)}px < 18px min (box ${Math.round(rect.height)}px; trim asset whitespace or increase size)`,
             ]);
           }
         }

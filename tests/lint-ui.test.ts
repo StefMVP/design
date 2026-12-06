@@ -272,4 +272,75 @@ describe("design lint ui (real Chromium)", () => {
     const cleanParsed = UiJsonOutputSchema.parse(JSON.parse(cleanRes.stdout));
     expect(cleanParsed.findings).toEqual([]);
   }, 10000);
+
+  test("catches wrapped multi-row toolbar and padded tiny header logo, passes single-row and crisp logo", async () => {
+    const badChromeHtml = join(tmpDir, "bad-chrome.html");
+    const goodChromeHtml = join(tmpDir, "good-chrome.html");
+
+    writeFileSync(
+      badChromeHtml,
+      `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><style>
+  body { margin: 0; font-family: system-ui, sans-serif; background: #fff; color: #161614; font-size: 14px; }
+  header { height: 52px; display: flex; align-items: center; padding: 0 16px; border-bottom: 1px solid #d4d0c5; }
+  .brand-logo svg { height: 24px; width: 60px; display: block; }
+  .toolbar { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 16px; width: 320px; }
+  .toolbar > div { width: 220px; height: 28px; }
+</style></head>
+<body>
+  <header>
+    <a class="brand-logo" href="#">
+      <svg viewBox="0 0 100 100"><rect x="10" y="42" width="80" height="16" fill="#161614" /></svg>
+    </a>
+  </header>
+  <main>
+    <div class="toolbar">
+      <div>Primary Filters</div>
+      <div>Overflow Filters</div>
+    </div>
+  </main>
+</body>
+</html>`,
+      "utf8",
+    );
+
+    writeFileSync(
+      goodChromeHtml,
+      `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><style>
+  body { margin: 0; font-family: system-ui, sans-serif; background: #fff; color: #161614; font-size: 14px; }
+  header { height: 52px; display: flex; align-items: center; padding: 0 16px; border-bottom: 1px solid #d4d0c5; }
+  .brand-logo svg { height: 24px; width: 100px; display: block; }
+  .toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 16px; }
+  .toolbar > div { height: 28px; display: flex; align-items: center; }
+</style></head>
+<body>
+  <header>
+    <a class="brand-logo" href="#">
+      <svg viewBox="0 0 100 24"><rect x="2" y="2" width="96" height="20" fill="#161614" /></svg>
+    </a>
+  </header>
+  <main>
+    <div class="toolbar">
+      <div>Primary Filters</div>
+      <div>Scope</div>
+    </div>
+  </main>
+</body>
+</html>`,
+      "utf8",
+    );
+
+    const badRes = await runCli(["lint", "ui", badChromeHtml, "--profile", "dev-utility", "--json", "--strict-public"], tmpDir);
+    expect(badRes.code).toBe(1);
+    const badRules = new Set(UiJsonOutputSchema.parse(JSON.parse(badRes.stdout)).findings.map((f) => f.rule));
+    expect(badRules.has("layout/no-toolbar-wrap")).toBe(true);
+    expect(badRules.has("layout/logo-min-ink-height")).toBe(true);
+
+    const goodRes = await runCli(["lint", "ui", goodChromeHtml, "--profile", "dev-utility", "--json", "--strict-public"], tmpDir);
+    expect(goodRes.code).toBe(0);
+    expect(UiJsonOutputSchema.parse(JSON.parse(goodRes.stdout)).findings).toEqual([]);
+  }, 20000);
 });
