@@ -376,4 +376,221 @@ describe("design lint ui (real Chromium)", () => {
     expect(rules.has("overflow-x")).toBe(true);
     expect(rules.has("mobile/header-height-cap")).toBe(true);
   }, 20000);
+
+  test("page/http-error fails on HTTP 404 response and rendered framework 404 pages", async () => {
+    const framework404Html = join(tmpDir, "framework-404.html");
+    writeFileSync(
+      framework404Html,
+      `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><title>404: This page could not be found</title><style>
+  body { margin: 0; font-family: system-ui, sans-serif; background: #fff; color: #161614; display: grid; place-items: center; min-height: 100vh; }
+  .box { display: flex; align-items: center; gap: 16px; }
+  h1 { margin: 0; font-size: 24px; border-right: 1px solid #d4d0c5; padding-right: 16px; }
+  p { margin: 0; font-size: 14px; }
+</style></head>
+<body>
+  <div class="box">
+    <h1>404</h1>
+    <p>This page could not be found.</p>
+  </div>
+</body>
+</html>`,
+      "utf8",
+    );
+
+    const staticRes = await runCli(
+      ["lint", "ui", framework404Html, "--profile", "dev-utility", "--json", "--strict-public"],
+      tmpDir,
+    );
+    expect(staticRes.code).toBe(1);
+    const staticRules = new Set(
+      UiJsonOutputSchema.parse(JSON.parse(staticRes.stdout)).findings.map((f) => f.rule),
+    );
+    expect(staticRules.has("page/http-error")).toBe(true);
+
+    const server = Bun.serve({
+      port: 0,
+      fetch() {
+        return new Response(
+          `<!doctype html><html lang="en"><head><meta charset="utf-8" /></head><body><main><h1>Missing</h1><p>No route matched.</p></main></body></html>`,
+          { status: 404, headers: { "content-type": "text/html; charset=utf-8" } },
+        );
+      },
+    });
+    try {
+      const httpRes = await runCli(
+        ["lint", "ui", `http://127.0.0.1:${server.port}/missing`, "--profile", "dev-utility", "--json", "--strict-public"],
+        tmpDir,
+      );
+      expect(httpRes.code).toBe(1);
+      const httpRules = new Set(
+        UiJsonOutputSchema.parse(JSON.parse(httpRes.stdout)).findings.map((f) => f.rule),
+      );
+      expect(httpRules.has("page/http-error")).toBe(true);
+    } finally {
+      server.stop(true);
+    }
+  }, 20000);
+
+  test("layout/no-sibling-overlap flags colliding toolbar controls and passes clean toolbar with input clear icon", async () => {
+    const collidingToolbarHtml = join(tmpDir, "colliding-toolbar.html");
+    const cleanToolbarHtml = join(tmpDir, "clean-toolbar.html");
+
+    writeFileSync(
+      collidingToolbarHtml,
+      `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, sans-serif; background: #fff; color: #161614; font-size: 14px; }
+  .filter-bar { display: flex; align-items: center; padding: 8px 16px; height: 48px; border-bottom: 1px solid #d4d0c5; }
+  .tab-group { display: flex; width: 140px; }
+  .tab-group button { height: 32px; padding: 0 12px; border: 1px solid #cbd5e1; background: #fff; color: #161614; }
+  .period-group { display: flex; margin-left: -24px; }
+  .period-group button { height: 32px; padding: 0 12px; border: 1px solid #cbd5e1; background: #f8fafc; color: #161614; }
+</style></head>
+<body>
+  <main>
+    <div class="filter-bar" role="toolbar">
+      <div class="tab-group" role="tablist">
+        <button type="button">Units</button>
+        <button type="button">Revenue</button>
+      </div>
+      <div class="period-group" role="group">
+        <button type="button">&lt; Wk 49</button>
+        <button type="button">Custom</button>
+      </div>
+    </div>
+  </main>
+</body>
+</html>`,
+      "utf8",
+    );
+
+    writeFileSync(
+      cleanToolbarHtml,
+      `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, sans-serif; background: #fff; color: #161614; font-size: 14px; }
+  .filter-bar { display: flex; align-items: center; gap: 12px; padding: 8px 16px; height: 48px; border-bottom: 1px solid #d4d0c5; }
+  .tab-group, .period-group { display: flex; gap: 6px; }
+  .filter-bar button { height: 32px; padding: 0 12px; border: 1px solid #cbd5e1; background: #fff; color: #161614; }
+  .search-wrap { position: relative; display: inline-flex; align-items: center; }
+  .search-wrap input { height: 32px; width: 180px; padding: 0 28px 0 10px; border: 1px solid #cbd5e1; color: #161614; background: #fff; }
+  .search-wrap button.clear-btn { position: absolute; right: 4px; width: 24px; height: 24px; padding: 0; border: 0; background: transparent; color: #161614; }
+</style></head>
+<body>
+  <main>
+    <div class="filter-bar" role="toolbar">
+      <div class="tab-group" role="tablist">
+        <button type="button">Units</button>
+        <button type="button">Revenue</button>
+      </div>
+      <div class="period-group" role="group">
+        <button type="button">&lt; Wk 49</button>
+        <button type="button">Custom</button>
+      </div>
+      <div class="search-wrap">
+        <input type="text" placeholder="Filter" />
+        <button type="button" class="clear-btn" aria-label="Clear">x</button>
+      </div>
+    </div>
+  </main>
+</body>
+</html>`,
+      "utf8",
+    );
+
+    const badRes = await runCli(
+      ["lint", "ui", collidingToolbarHtml, "--profile", "dev-utility", "--viewports", "desktop", "--json", "--strict-public"],
+      tmpDir,
+    );
+    expect(badRes.code).toBe(1);
+    const badRules = new Set(
+      UiJsonOutputSchema.parse(JSON.parse(badRes.stdout)).findings.map((f) => f.rule),
+    );
+    expect(badRules.has("layout/no-sibling-overlap")).toBe(true);
+
+    const goodRes = await runCli(
+      ["lint", "ui", cleanToolbarHtml, "--profile", "dev-utility", "--viewports", "desktop", "--json", "--strict-public"],
+      tmpDir,
+    );
+    expect(goodRes.code).toBe(0);
+    expect(UiJsonOutputSchema.parse(JSON.parse(goodRes.stdout)).findings).toEqual([]);
+  }, 20000);
+
+  test("mobile/sheet-navbar-slice flags sliced navbar and right-aligned sheet action bar, passes full-screen and below-navbar sheets", async () => {
+    const buildSheetHtml = (sheetTopPx: number, actionAlign: "flex-start" | "flex-end"): string => `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, sans-serif; background: #fff; color: #161614; font-size: 14px; }
+  header { position: fixed; top: 0; left: 0; right: 0; height: 52px; display: flex; align-items: center; padding: 0 16px; border-bottom: 1px solid #d4d0c5; background: #fff; }
+  header h1 { margin: 0; font-size: 18px; }
+  .sheet { position: fixed; top: ${sheetTopPx}px; left: 0; right: 0; bottom: 0; background: #fff; border-top: 1px solid #d4d0c5; }
+  .sheet-head { height: 48px; display: flex; align-items: center; padding: 0 16px; border-bottom: 1px solid #d4d0c5; font-weight: 600; }
+  .sheet-actions { display: flex; justify-content: ${actionAlign}; gap: 8px; padding: 8px 16px; border-bottom: 1px solid #d4d0c5; }
+  .sheet-actions button { height: 32px; padding: 0 12px; border: 1px solid #cbd5e1; background: #fff; color: #161614; }
+  .sheet-body { padding: 16px; }
+</style></head>
+<body>
+  <header><h1>Workspace</h1></header>
+  <div role="dialog" data-slot="sheet-content" class="sheet">
+    <div class="sheet-head">Details</div>
+    <div class="sheet-actions border-b">
+      <button type="button">Edit</button>
+      <button type="button">Share</button>
+    </div>
+    <div class="sheet-body">Sheet content</div>
+  </div>
+</body>
+</html>`;
+
+    const slicedHtml = join(tmpDir, "sheet-sliced.html");
+    const rightAlignedActionsHtml = join(tmpDir, "sheet-right-actions.html");
+    const fullScreenHtml = join(tmpDir, "sheet-fullscreen.html");
+    const belowNavHtml = join(tmpDir, "sheet-below-nav.html");
+
+    writeFileSync(slicedHtml, buildSheetHtml(24, "flex-start"), "utf8");
+    writeFileSync(rightAlignedActionsHtml, buildSheetHtml(0, "flex-end"), "utf8");
+    writeFileSync(fullScreenHtml, buildSheetHtml(0, "flex-start"), "utf8");
+    writeFileSync(belowNavHtml, buildSheetHtml(56, "flex-start"), "utf8");
+
+    const slicedRes = await runCli(
+      ["lint", "ui", slicedHtml, "--profile", "dev-utility", "--viewports", "mobile", "--json", "--strict-public"],
+      tmpDir,
+    );
+    expect(slicedRes.code).toBe(1);
+    const slicedRules = new Set(
+      UiJsonOutputSchema.parse(JSON.parse(slicedRes.stdout)).findings.map((f) => f.rule),
+    );
+    expect(slicedRules.has("mobile/sheet-navbar-slice")).toBe(true);
+
+    const rightRes = await runCli(
+      ["lint", "ui", rightAlignedActionsHtml, "--profile", "dev-utility", "--viewports", "mobile", "--json", "--strict-public"],
+      tmpDir,
+    );
+    expect(rightRes.code).toBe(1);
+    const rightRules = new Set(
+      UiJsonOutputSchema.parse(JSON.parse(rightRes.stdout)).findings.map((f) => f.rule),
+    );
+    expect(rightRules.has("mobile/sheet-navbar-slice")).toBe(true);
+
+    const fullRes = await runCli(
+      ["lint", "ui", fullScreenHtml, "--profile", "dev-utility", "--viewports", "mobile", "--json", "--strict-public"],
+      tmpDir,
+    );
+    expect(fullRes.code).toBe(0);
+    expect(UiJsonOutputSchema.parse(JSON.parse(fullRes.stdout)).findings).toEqual([]);
+
+    const belowRes = await runCli(
+      ["lint", "ui", belowNavHtml, "--profile", "dev-utility", "--viewports", "mobile", "--json", "--strict-public"],
+      tmpDir,
+    );
+    expect(belowRes.code).toBe(0);
+    expect(UiJsonOutputSchema.parse(JSON.parse(belowRes.stdout)).findings).toEqual([]);
+  }, 25000);
 });

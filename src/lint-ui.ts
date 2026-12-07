@@ -335,10 +335,12 @@ const VIEWPORT_SCOPED_RULES = new Set([
   "overflow-x",
   "utility/header-height-cap",
   "layout/no-toolbar-wrap",
+  "layout/no-sibling-overlap",
   "layout/sibling-button-ratio",
   "layout/logo-min-ink-height",
   "mobile/header-height-cap",
   "mobile/tap-target-size",
+  "mobile/sheet-navbar-slice",
 ]);
 
 export async function runDomLintViewports(options: {
@@ -386,13 +388,15 @@ export async function runDomLintViewports(options: {
         }
       });
 
+      let navResponse: Awaited<ReturnType<typeof page.goto>> = null;
       try {
-        await page.goto(url, { waitUntil: "networkidle", timeout: 15000 });
+        navResponse = await page.goto(url, { waitUntil: "networkidle", timeout: 15000 });
       } catch {
-        await page.goto(url, { waitUntil: "load", timeout: 25000 });
+        navResponse = await page.goto(url, { waitUntil: "load", timeout: 25000 });
         await page.waitForTimeout(800);
       }
       await page.waitForTimeout(200);
+      const navStatus = navResponse?.status() ?? null;
 
       const evalCfg = {
         isMobile: vp.width <= 480,
@@ -478,6 +482,46 @@ export async function runDomLintViewports(options: {
       let maxFont = 0;
       let maxFontText = "";
       const hues = new Set<number>();
+
+      // 0. Framework 404 / error page detection
+      const bodyText = (document.body?.innerText ?? "").replace(/\s+/g, " ").trim();
+      const mainEl = document.querySelector("main");
+      const primaryText = mainEl
+        ? (mainEl.innerText || mainEl.textContent || "").replace(/\s+/g, " ").trim()
+        : bodyText;
+      const minimalContent =
+        bodyText.length <= 500 || (primaryText.length > 0 && primaryText.length <= 400);
+      if (minimalContent) {
+        const errorHeadings = [...document.querySelectorAll("h1, h2")]
+          .filter(visible)
+          .map((h) => (h.textContent ?? "").replace(/\s+/g, " ").trim());
+        const docTitle = (document.title ?? "").trim();
+        let pageErrorReason: string | null = null;
+        if (/\bthis page could not be found\.?/i.test(bodyText)) {
+          pageErrorReason = 'rendered framework 404 page ("This page could not be found.")';
+        } else if (/\bapplication error:\s*a client-side exception has occurred/i.test(bodyText)) {
+          pageErrorReason = "rendered framework client-side error page";
+        } else if (bodyText.length <= 200 && /^cannot\s+(get|post|head)\s+\//i.test(bodyText)) {
+          pageErrorReason = `rendered HTTP 404 page ("${bodyText.slice(0, 80)}")`;
+        } else {
+          const codeHeading = errorHeadings.find((t) => /^(403|404|500|502|503)$/.test(t));
+          if (codeHeading) {
+            pageErrorReason = `rendered HTTP ${codeHeading} error page (<h1>${codeHeading}</h1> with minimal content)`;
+          } else {
+            const errHeading = errorHeadings.find((t) =>
+              /^(404\b.*not found|page not found|not found|internal server error)$/i.test(t),
+            );
+            if (errHeading) {
+              pageErrorReason = `rendered error page ("${errHeading}" with minimal content)`;
+            } else if (/^(404|500|502|503)\b.*(not found|error)/i.test(docTitle)) {
+              pageErrorReason = `rendered error page (title "${docTitle}" with minimal content)`;
+            }
+          }
+        }
+        if (pageErrorReason) {
+          faults.push(["page/http-error", pageErrorReason]);
+        }
+      }
 
       for (const el of document.querySelectorAll("body *")) {
         if (!visible(el)) continue;
@@ -799,6 +843,196 @@ export async function runDomLintViewports(options: {
         }
       }
 
+      // 4d. Sibling interactive control overlap inside header, nav, and toolbar/filter containers
+      const overlapContainers = [
+        ...document.querySelectorAll(
+          'header, nav, [role="toolbar"], [class*="toolbar"], [class*="filter"]',
+        ),
+      ].filter(visible);
+      const elemIds = new WeakMap<Element, number>();
+      let nextElemId = 1;
+      const getElemId = (el: Element): number => {
+        let id = elemIds.get(el);
+        if (id === undefined) {
+          id = nextElemId;
+          nextElemId += 1;
+          elemIds.set(el, id);
+        }
+        return id;
+      };
+      const seenOverlapPairs = new Set<string>();
+      const labelFor = (el: Element): string => {
+        const txt = (
+          el.getAttribute("aria-label") ||
+          (el instanceof HTMLInputElement ? el.placeholder || el.value : "") ||
+          (el instanceof HTMLElement ? el.innerText : el.textContent ?? "")
+        )
+          .replace(/\s+/g, " ")
+          .trim();
+        return txt ? `"${txt.slice(0, 28)}"` : el.tagName.toLowerCase();
+      };
+      const isOverlayIconInInput = (a: Element, ra: DOMRect, b: Element, rb: DOMRect): boolean => {
+        let inputRect: DOMRect | null = null;
+        let btnEl: Element | null = null;
+        let btnRect: DOMRect | null = null;
+        if (a.tagName === "INPUT" && b.tagName === "BUTTON") {
+          inputRect = ra;
+          btnEl = b;
+          btnRect = rb;
+        } else if (b.tagName === "INPUT" && a.tagName === "BUTTON") {
+          inputRect = rb;
+          btnEl = a;
+          btnRect = ra;
+        }
+        if (!inputRect || !btnEl || !btnRect) return false;
+        const insideInput =
+          btnRect.left >= inputRect.left - 4 &&
+          btnRect.right <= inputRect.right + 4 &&
+          btnRect.top >= inputRect.top - 4 &&
+          btnRect.bottom <= inputRect.bottom + 4;
+        const isSmallAbs =
+          getComputedStyle(btnEl).position === "absolute" &&
+          btnRect.width <= 40 &&
+          btnRect.height <= 40;
+        return insideInput || isSmallAbs;
+      };
+
+      for (const container of overlapContainers) {
+        const controls = [
+          ...container.querySelectorAll(
+            'button, a, select, input, [role="tablist"], [role="group"]',
+          ),
+        ]
+          .filter(visible)
+          .map((el) => ({ el, rect: el.getBoundingClientRect() }))
+          .filter((item) => item.rect.width > 0 && item.rect.height > 0);
+
+        const rawPairs: { i: number; j: number; ox: number; oy: number }[] = [];
+        for (let i = 0; i < controls.length; i += 1) {
+          const a = controls[i];
+          if (!a) continue;
+          for (let j = i + 1; j < controls.length; j += 1) {
+            const b = controls[j];
+            if (!b) continue;
+            if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
+            if (isOverlayIconInInput(a.el, a.rect, b.el, b.rect)) continue;
+            const ox = Math.min(a.rect.right, b.rect.right) - Math.max(a.rect.left, b.rect.left);
+            const oy = Math.min(a.rect.bottom, b.rect.bottom) - Math.max(a.rect.top, b.rect.top);
+            if (ox >= 4 && oy >= 4) {
+              rawPairs.push({ i, j, ox, oy });
+            }
+          }
+        }
+
+        for (const p of rawPairs) {
+          const a = controls[p.i];
+          const b = controls[p.j];
+          if (!a || !b) continue;
+          const superseded = rawPairs.some((other) => {
+            if (other === p) return false;
+            const oa = controls[other.i];
+            const ob = controls[other.j];
+            if (!oa || !ob) return false;
+            return (
+              (a.el.contains(oa.el) && b.el.contains(ob.el)) ||
+              (a.el.contains(ob.el) && b.el.contains(oa.el))
+            );
+          });
+          if (superseded) continue;
+          const idA = getElemId(a.el);
+          const idB = getElemId(b.el);
+          const pairKey = idA < idB ? `${idA}:${idB}` : `${idB}:${idA}`;
+          if (seenOverlapPairs.has(pairKey)) continue;
+          seenOverlapPairs.add(pairKey);
+          const containerTag = container.tagName.toLowerCase();
+          faults.push([
+            "layout/no-sibling-overlap",
+            `${labelFor(a.el)} overlaps ${labelFor(b.el)} by ${Math.round(p.ox)}x${Math.round(p.oy)}px inside <${containerTag}>`,
+          ]);
+        }
+      }
+
+      // 4e. Mobile dialog/sheet navbar slice and right-aligned action bar check
+      if (window.innerWidth <= 500) {
+        const sheets = [
+          ...document.querySelectorAll('[role="dialog"], [data-slot="sheet-content"]'),
+        ].filter(visible);
+        for (const sheet of sheets) {
+          const sheetRect = sheet.getBoundingClientRect();
+          const coversLowerViewport =
+            sheetRect.bottom >= window.innerHeight * 0.6 && sheetRect.height >= 200;
+          if (coversLowerViewport) {
+            const topNavs = [
+              ...document.querySelectorAll("header, nav, .topbar, [data-header]"),
+            ].filter((el) => {
+              if (!visible(el) || sheet.contains(el) || el.contains(sheet)) return false;
+              const r = el.getBoundingClientRect();
+              return (
+                r.top <= 16 &&
+                r.height >= 24 &&
+                r.height <= 120 &&
+                r.width >= window.innerWidth * 0.5
+              );
+            });
+            const navBottom = topNavs.reduce(
+              (acc, el) => Math.max(acc, el.getBoundingClientRect().bottom),
+              0,
+            );
+            if (navBottom > 0 && sheetRect.top > 4 && sheetRect.top < navBottom - 4) {
+              faults.push([
+                "mobile/sheet-navbar-slice",
+                `mobile sheet top (${Math.round(sheetRect.top)}px) slices top navbar (bottom ${Math.round(navBottom)}px); align flush at top (<= 4px) or below navbar (>= ${Math.round(navBottom)}px)`,
+              ]);
+            }
+          }
+
+          const barCandidates = [...sheet.querySelectorAll("div, nav, section, header, ul")].filter(
+            (el) => {
+              if (!visible(el)) return false;
+              const cs = getComputedStyle(el);
+              const hasBottomBorder =
+                parseFloat(cs.borderBottomWidth) > 0 || el.classList.contains("border-b");
+              if (!hasBottomBorder) return false;
+              const r = el.getBoundingClientRect();
+              return (
+                r.top >= sheetRect.top + 20 &&
+                r.top <= sheetRect.top + 180 &&
+                r.height > 0 &&
+                r.height <= 80 &&
+                r.width >= sheetRect.width * 0.7
+              );
+            },
+          );
+          for (const bar of barCandidates) {
+            const barRect = bar.getBoundingClientRect();
+            const actions = [...bar.querySelectorAll("a, button")].filter(visible);
+            if (actions.length < 2) continue;
+            const actionRects = actions.map((a) => a.getBoundingClientRect());
+            const minActionLeft = Math.min(...actionRects.map((r) => r.left));
+            const maxActionRight = Math.max(...actionRects.map((r) => r.right));
+            let minContentLeft = minActionLeft;
+            for (const child of bar.querySelectorAll("*")) {
+              if (!visible(child)) continue;
+              if (ownText(child).length > 0 || child.tagName === "SVG" || child.tagName === "IMG") {
+                const cr = child.getBoundingClientRect();
+                if (cr.left < minContentLeft) {
+                  minContentLeft = cr.left;
+                }
+              }
+            }
+            const leftGap = minContentLeft - barRect.left;
+            const rightGap = barRect.right - maxActionRight;
+            if (leftGap >= 60 && leftGap > rightGap + 16) {
+              faults.push([
+                "mobile/sheet-navbar-slice",
+                `mobile sheet action bar is right-aligned with ${Math.round(leftGap)}px empty space on the left (right gap ${Math.round(rightGap)}px); left-align or distribute sheet actions`,
+              ]);
+              break;
+            }
+          }
+        }
+      }
+
       // 5. Report min content width & structural visual requirement
       const mains = [
         ...document.querySelectorAll("main, .wrap, .container, article, body > div"),
@@ -929,6 +1163,17 @@ export async function runDomLintViewports(options: {
         allFindings.push({ ...f, message: msg });
       };
 
+      const hasHttpStatusError = navStatus !== null && navStatus >= 400;
+      if (hasHttpStatusError) {
+        pushFinding({
+          severity: "error",
+          rule: "page/http-error",
+          file: fileLabel,
+          line: 0,
+          message: `HTTP ${navStatus} error response for ${url}`,
+        });
+      }
+
       for (const msg of consoleErrors) {
         pushFinding({
           severity: "error",
@@ -947,7 +1192,12 @@ export async function runDomLintViewports(options: {
           message: `network failure: ${msg}`,
         });
       }
+      let hasDomHttpError = false;
       for (const [rule, message] of parsedEval.faults) {
+        if (rule === "page/http-error") {
+          hasDomHttpError = true;
+          if (hasHttpStatusError) continue;
+        }
         pushFinding({
           severity: "error",
           rule,
@@ -961,6 +1211,9 @@ export async function runDomLintViewports(options: {
       }
 
       await ctx.close();
+      if (hasHttpStatusError || hasDomHttpError) {
+        break;
+      }
     }
 
     if (!primarySnapshot) {
