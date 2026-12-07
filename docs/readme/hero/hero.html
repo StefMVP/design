@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>design hero: slop to clean</title>
+<link rel="stylesheet" href="hero.css">
+<style>
+  :root { --accent: #b4235a; --slop: #efeafc; --slop-ink: #5b21b6; }
+  @media (prefers-color-scheme: dark) { :root { --accent: #ec6a98; } }
+  body { background: var(--bg); }
+  .stage { position: absolute; left: 556px; top: 64px; width: 664px; height: 432px; perspective: 1600px; }
+  .win {
+    position: absolute; inset: 0; border-radius: 14px; overflow: hidden; background: #fff;
+    transform: rotateY(-11deg) rotateX(3deg); transform-origin: 30% 50%;
+    box-shadow: 0 0 0 1px rgba(0,0,0,.06), 0 40px 80px -30px rgba(15,20,30,.35), 0 12px 24px -12px rgba(15,20,30,.2);
+  }
+  .chrome { height: 34px; display: flex; align-items: center; gap: 7px; padding: 0 14px; background: #f3f3f5; border-bottom: 1px solid #e4e4e8; }
+  .chrome i { width: 10px; height: 10px; border-radius: 50%; background: #d6d6dc; }
+  .chrome span { margin-left: 14px; font: 12px var(--mono); color: #8a8a94; }
+  .page { position: absolute; top: 34px; left: 0; right: 0; bottom: 0; padding: 28px 36px; }
+  .slop > * { max-width: 270px; }
+  .clean { padding-left: calc(52% + 34px) !important; }
+  /* before: slop */
+  .slop { background: var(--slop); color: var(--slop-ink); }
+  .slop .pill { display: inline-block; padding: 5px 12px; border-radius: 999px; background: #ddd3fa; font-size: 11px; font-weight: 700; letter-spacing: .14em; }
+  .slop h2 { margin-top: 16px; font-size: 27px; line-height: 1.08; font-weight: 800; letter-spacing: -.02em; }
+  .slop .kpis { display: flex; gap: 12px; margin-top: 18px; }
+  .slop .kpis div { flex: 1; padding: 14px; border-radius: 12px; background: #fff; border: 1px solid #ddd3fa; }
+  .slop .kpis b { display: block; font-size: 20px; font-weight: 800; }
+  .slop .kpis small { font-size: 11px; opacity: .85; }
+  .slop .btns { display: flex; gap: 10px; margin-top: 16px; }
+  .slop .btns span { padding: 11px 16px; border-radius: 10px; background: var(--slop-ink); color: #fff; font-weight: 700; font-size: 13px; }
+  .slop .btns span + span { background: transparent; color: var(--slop-ink); border: 1px solid var(--slop-ink); padding: 11px 10px; }
+  /* after: clean */
+  .clean { background: #fff; color: #15161a; clip-path: inset(0 0 0 52%); }
+  .clean .mk { font-weight: 700; font-size: 15px; letter-spacing: -.02em; }
+  .clean h2 { margin-top: 18px; font-size: 27px; line-height: 1.08; font-weight: 700; letter-spacing: -.03em; }
+  .clean p { margin-top: 12px; font-size: 15px; color: #5b5e66; max-width: 420px; }
+  .clean .shot { margin-top: 22px; height: 92px; border-radius: 10px; background: #f3f4f6; border: 1px solid #e6e7ea; }
+  .clean .btns { display: flex; gap: 10px; margin-top: 20px; }
+  .clean .btns span { padding: 10px 18px; border-radius: 8px; background: #15161a; color: #fff; font-weight: 600; font-size: 13px; }
+  .clean .btns span + span { background: #fff; color: #15161a; border: 1px solid #d9dade; }
+  /* slider */
+  .handle { position: absolute; top: 34px; bottom: 0; left: 52%; width: 3px; margin-left: -1.5px; background: #fff; box-shadow: 0 0 0 1px rgba(0,0,0,.1); }
+  .knob { position: absolute; top: 50%; left: 50%; width: 38px; height: 38px; margin: -19px 0 0 -19px; border-radius: 50%; background: #fff; box-shadow: 0 6px 16px rgba(0,0,0,.25); display: grid; place-items: center; font: 700 14px var(--sans); color: #15161a; letter-spacing: 2px; border: 1px solid #e4e4e8; }
+  .dot { position: absolute; width: 22px; height: 22px; border-radius: 50%; background: var(--accent); color: #fff; font: 700 12px var(--sans); font-style: normal; display: grid; place-items: center; box-shadow: 0 0 0 4px color-mix(in oklab, var(--accent) 25%, transparent); }
+  .findings { position: absolute; left: -64px; bottom: -58px; width: 262px; padding: 12px 14px 10px; border-radius: 12px; background: var(--card); color: var(--ink); box-shadow: 0 0 0 1.5px var(--accent), 0 24px 48px -16px rgba(15,20,30,.4); }
+  .findings header { display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 6px; color: var(--accent); font-weight: 600; }
+  .findings header b { font-family: var(--mono); }
+  .findings div { display: flex; align-items: center; gap: 8px; padding: 3px 0; font: 500 12.5px var(--mono); }
+  .findings div i { width: 17px; height: 17px; border-radius: 50%; background: var(--accent); color: #fff; font: 700 10px var(--sans); font-style: normal; display: grid; place-items: center; }
+  /* lint pins */
+  .pin { position: absolute; display: flex; align-items: center; gap: 6px; font: 600 11.5px var(--mono); color: #3b0a1c; background: #ffd23f; padding: 4px 8px 4px 4px; border-radius: 999px; box-shadow: 0 4px 12px rgba(0,0,0,.25); white-space: nowrap; }
+  .pin b { width: 18px; height: 18px; border-radius: 50%; background: #3b0a1c; color: #ffd23f; display: grid; place-items: center; font-size: 11px; }
+</style>
+</head>
+<body>
+  <section class="copy">
+    <div class="word">design<span>.</span></div>
+    <h1>Hold every screen to your taste.</h1>
+    <p class="sub">Lints pages, READMEs and reports against rules you write once.</p>
+  </section>
+
+  <div class="stage">
+    <div class="win">
+      <div class="chrome"><i></i><i></i><i></i><span>acme.dev</span></div>
+      <div class="page slop">
+        <span class="pill">&#10022; NEW &middot; AI-POWERED</span>
+        <h2>Seamless workflows, supercharged.</h2>
+        <div class="kpis"><div><b>10x</b><small>faster</small></div><div><b>99.9%</b><small>uptime</small></div></div>
+        <div class="btns"><span>Get started for free &rarr;</span><span>Demo</span></div>
+      </div>
+      <div class="page clean">
+        <div class="mk">acme</div>
+        <h2>Deploy every shop in one step.</h2>
+        <p>Push to main. Each store gets the build in a minute.</p>
+        <div class="shot"><svg viewBox="0 0 240 92" width="100%" height="100%"><g fill="#15161a"><rect x="24" y="52" width="22" height="24" rx="3"/><rect x="58" y="40" width="22" height="36" rx="3"/><rect x="92" y="30" width="22" height="46" rx="3"/><rect x="126" y="22" width="22" height="54" rx="3"/><rect x="160" y="14" width="22" height="62" rx="3"/></g></svg></div>
+        <div class="btns"><span>Start</span><span>Docs</span></div>
+      </div>
+      <i class="dot" style="left:196px;top:60px">1</i>
+      <i class="dot" style="left:166px;top:100px">2</i>
+      <i class="dot" style="left:290px;top:206px">3</i>
+      <i class="dot" style="left:236px;top:272px">4</i>
+      <div class="handle"><div class="knob">&lsaquo;&rsaquo;</div></div>
+    </div>
+    <div class="findings">
+      <header><b>design lint ui</b><span>4 errors</span></header>
+      <div><i>1</i>no-eyebrow</div><div><i>2</i>unslop: &ldquo;Seamless&rdquo;</div><div><i>3</i>no-kpi-card-row</div><div><i>4</i>buttons 2.6x wide, max 2x</div>
+    </div>
+  </div>
+</body>
+</html>

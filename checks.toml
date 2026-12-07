@@ -1,0 +1,13 @@
+# Local check graph: typecheck and unit tests.
+presets = ["testing-playbook"]
+
+[defaults]
+quiet_pass = true
+
+[check.typecheck]
+run = "PATH=\"$HOME/.local/share/mise/shims:$PATH\" bun run typecheck"
+tier = "pre-submit"
+
+[check.bun-test]
+run = "PATH=\"$HOME/.local/share/mise/shims:$PATH\" bun test"
+tier = "pre-submit"
