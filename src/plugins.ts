@@ -187,7 +187,7 @@ export function resolveDesignContext(options: {
   const profiles = new Map<string, ProfileSource>();
   const assetPaths: Record<string, string> = {};
 
-  // Layer 1: Core built-in mechanical profiles
+  // Layer 1: Core built-in profiles
   for (const [id, profile] of CORE_PROFILES) {
     profiles.set(id, { profile, scope: "core", source: "core" });
   }

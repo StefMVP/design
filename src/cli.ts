@@ -53,7 +53,7 @@ type CliCommand =
     }
   | { readonly kind: "help" };
 
-const HELP_TEXT = `design — mechanical UI, README, and HTML report linter
+const HELP_TEXT = `design - check UI, READMEs and HTML reports against your taste in a real browser
 
 Usage:
   design lint ui <url-or-file> [--profile NAME] [--viewports desktop,tablet,mobile] [--storage-state FILE] [--vw W] [--vh H] [--json] [--strict-public]

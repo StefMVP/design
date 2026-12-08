@@ -5,15 +5,16 @@
 
 # design
 
-Write your design taste down once, then check web pages, READMEs and HTML reports against it. No AI calls: each rule is a script.
+Coding agents ship ugly UI. Write your taste down once, and design checks every page, README and report in a real browser.
 
 ## Why
 
-- **Taste as data.** A Taste Profile sets budgets: hue count, intro length, image size, button width ratio. Rules read the budgets.
-- **Real browser checks.** `lint ui` loads the page in Chromium at desktop 1440x900 and mobile 390x844 and measures what renders.
-- **Fix hints, not scores.** Each finding has a rule, a file and line, and the change to make.
-- **Layered profiles.** Built-in profiles, your global plugins, org plugins and project files. `--strict-public` uses only built-in and project rules, so a public CI run does not depend on your machine.
-- **For agents too.** `design context` prints the active profile as text or JSON, so a coding agent reads the rules before it builds.
+- **AI-made pages all look the same.** Purple gradients, eyebrow pills, rows of KPI cards, buttons of every width. I got tired of fixing the same things in every review, so I wrote them down as rules.
+- **It checks what renders, not what the code says.** `lint ui` opens the page in Chromium at desktop and phone sizes and measures it: contrast, colors, button widths, overflow, copy.
+- **No AI calls.** Each rule is a plain script. The same page gives the same result every time, and a run costs nothing.
+- **Every finding says what to fix.** You get the rule, the file and line, and the change to make. No scores.
+- **Your taste is a file.** Budgets like hue count, intro length and image size live in a profile. Add your own rules per machine, team or project. `--strict-public` uses only the built-in and project rules, so CI gives the same result on every machine.
+- **Agents read the rules first.** `design context` prints the active profile, so a coding agent knows your taste before it builds anything.
 
 ## Quick start
 
