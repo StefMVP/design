@@ -45,7 +45,7 @@ Add `--json` to any command for machine output.
 |---|---|
 | `design lint ui <url-or-file>` | Contrast, hue budget, button width ratio, eyebrow text and layout overflow at each viewport. |
 | `design lint readme <path-or-repo>...` | Intro length, eyebrows, em-dashes, AI filler, broken links, image size, alt text, light and dark image pairs, banner size. |
-| `design lint report <file>` | Copy rules for an HTML report, plus CSP, data URI images and video controls for Folio. |
+| `design lint report <file>` | Copy rules for an HTML report, plus CSP, data URI images and video controls for [Folio](https://github.com/StefMVP/folio). |
 | `design report build <spec.json> --out <dest.html>` | Build a standalone Folio HTML report from a JSON spec, embed images, inject height sync and run `lint report`. |
 | `design context [--target ui\|readme\|report]` | Print the active profile, its budgets, bans and plugin briefs. |
 | `design media <manifest.toml>` | Render HTML to PNG or WebP in light and dark at 2x. Use it for README heroes. |
