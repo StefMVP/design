@@ -1,8 +1,16 @@
-# Local check graph: typecheck and unit tests.
+# Local check graph: Biome, self-README lint, typecheck, and tests.
 presets = ["testing-playbook"]
 
 [defaults]
 quiet_pass = true
+
+[check.biome]
+run = "PATH=\"$HOME/.local/share/mise/shims:$PATH\" bunx biome check ."
+tier = "pre-submit"
+
+[check.readme-lint]
+run = "PATH=\"$HOME/.local/share/mise/shims:$PATH\" ./bin/design lint readme README.md --strict-public"
+tier = "pre-submit"
 
 [check.typecheck]
 run = "PATH=\"$HOME/.local/share/mise/shims:$PATH\" bun run typecheck"

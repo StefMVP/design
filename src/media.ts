@@ -23,13 +23,22 @@ function resolveShotUrl(rawUrl: string, manifestDir: string): string {
 
 async function convertPngToWebp(pngPath: string, webpPath: string): Promise<void> {
   const proc = Bun.spawn(
-    ["ffmpeg", "-y", "-loglevel", "error", "-i", pngPath, "-c:v", "libwebp", "-quality", "90", webpPath],
+    [
+      "ffmpeg",
+      "-y",
+      "-loglevel",
+      "error",
+      "-i",
+      pngPath,
+      "-c:v",
+      "libwebp",
+      "-quality",
+      "90",
+      webpPath,
+    ],
     { stdout: "pipe", stderr: "pipe" },
   );
-  const [stderrText, exitCode] = await Promise.all([
-    new Response(proc.stderr).text(),
-    proc.exited,
-  ]);
+  const [stderrText, exitCode] = await Promise.all([new Response(proc.stderr).text(), proc.exited]);
   if (exitCode !== 0) {
     throw new Error(`ffmpeg WebP conversion failed (${exitCode}): ${stderrText.trim()}`);
   }

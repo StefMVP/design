@@ -21,4 +21,4 @@ if [ -z "$BUN_BIN" ]; then
   exit 127
 fi
 
-exec "$BUN_BIN" run "$REPO_ROOT/src/cli.ts" "$@"
+exec "$BUN_BIN" "$REPO_ROOT/src/cli.ts" "$@"

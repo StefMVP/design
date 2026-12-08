@@ -1,9 +1,4 @@
-import { buildContextOutput, formatContextText, type ContextTarget } from "./context.ts";
-import { runExtract } from "./extract.ts";
-import { lintReadme } from "./lint-readme.ts";
-import { lintReport } from "./lint-report.ts";
-import { lintUi } from "./lint-ui.ts";
-import { runMediaCapture } from "./media.ts";
+import type { ContextTarget } from "./context.ts";
 import type { Finding, ViewportPreset } from "./schemas.ts";
 
 type CliCommand =
@@ -27,6 +22,14 @@ type CliCommand =
   | {
       readonly kind: "lint-report";
       readonly file: string;
+      readonly json: boolean;
+      readonly strictPublic: boolean;
+    }
+  | {
+      readonly kind: "report-build";
+      readonly spec: string;
+      readonly out: string;
+      readonly lintMode: "lint" | "skip";
       readonly json: boolean;
       readonly strictPublic: boolean;
     }
@@ -56,6 +59,7 @@ Usage:
   design lint ui <url-or-file> [--profile NAME] [--viewports desktop,tablet,mobile] [--storage-state FILE] [--vw W] [--vh H] [--json] [--strict-public]
   design lint readme <path-or-repo> [more-paths...] [--json] [--strict-public]
   design lint report <file> [--json] [--strict-public]
+  design report build <spec.json> --out <dest.html> [--no-lint] [--json] [--strict-public]
   design context [--profile NAME] [--target ui|readme|report] [--strict-public] [--json]
   design media <manifest.toml> [--json]
   design extract <url-or-img> --out <dir> [--json]
@@ -150,9 +154,21 @@ export function parseArgs(argv: readonly string[]): CliCommand {
         }
       }
       if (!target) {
-        throw new Error("Usage: design lint ui <url-or-file> [--profile NAME] [--vw W] [--vh H] [--json] [--strict-public]");
+        throw new Error(
+          "Usage: design lint ui <url-or-file> [--profile NAME] [--vw W] [--vh H] [--json] [--strict-public]",
+        );
       }
-      return { kind: "lint-ui", target, profile, storageState, viewports, vw, vh, json, strictPublic };
+      return {
+        kind: "lint-ui",
+        target,
+        profile,
+        storageState,
+        viewports,
+        vw,
+        vh,
+        json,
+        strictPublic,
+      };
     }
 
     if (sub === "readme") {
@@ -167,7 +183,9 @@ export function parseArgs(argv: readonly string[]): CliCommand {
         else targets.push(a);
       }
       if (targets.length === 0) {
-        throw new Error("Usage: design lint readme <path-or-repo> [more-paths...] [--json] [--strict-public]");
+        throw new Error(
+          "Usage: design lint readme <path-or-repo> [more-paths...] [--json] [--strict-public]",
+        );
       }
       return { kind: "lint-readme", targets, json, strictPublic };
     }
@@ -191,6 +209,44 @@ export function parseArgs(argv: readonly string[]): CliCommand {
     }
 
     throw new Error(`Unknown lint subcommand '${sub ?? ""}'. Expected ui, readme, or report.`);
+  }
+
+  if (cmd === "report") {
+    if (sub === "build") {
+      let spec = "";
+      let out = "";
+      let lintMode: "lint" | "skip" = "lint";
+      let json = false;
+      let strictPublic = false;
+
+      for (let i = 0; i < rest.length; i += 1) {
+        const a = rest[i] ?? "";
+        if (a === "--out") {
+          out = parseFlagValue(rest, i, a);
+          i += 1;
+        } else if (a === "--no-lint") {
+          lintMode = "skip";
+        } else if (a === "--json") {
+          json = true;
+        } else if (a === "--strict-public") {
+          strictPublic = true;
+        } else if (a.startsWith("--")) {
+          throw new Error(`Unknown option: ${a}`);
+        } else if (!spec) {
+          spec = a;
+        } else {
+          throw new Error(`Unexpected positional argument: ${a}`);
+        }
+      }
+      if (!spec || !out) {
+        throw new Error(
+          "Usage: design report build <spec.json> --out <dest.html> [--no-lint] [--json] [--strict-public]",
+        );
+      }
+      return { kind: "report-build", spec, out, lintMode, json, strictPublic };
+    }
+
+    throw new Error(`Unknown report subcommand '${sub ?? ""}'. Expected build.`);
   }
 
   if (cmd === "context") {
@@ -278,7 +334,7 @@ function formatFindingsText(label: string, findings: readonly Finding[]): string
     const plug = f.plugin_id ? ` [plugin:${f.plugin_id}]` : "";
     lines.push(`  [${f.severity}] ${f.rule}${plug} ${loc} — ${f.message}`);
   }
-  return lines.join("\n") + "\n";
+  return `${lines.join("\n")}\n`;
 }
 
 function hasErrors(findings: readonly Finding[]): boolean {
@@ -304,6 +360,7 @@ async function main(): Promise<void> {
         break;
       }
       case "lint-ui": {
+        const { lintUi } = await import("./lint-ui.ts");
         const res = await lintUi({
           target: command.target,
           cwd,
@@ -315,7 +372,7 @@ async function main(): Promise<void> {
           strictPublic: command.strictPublic,
         });
         if (command.json) {
-          process.stdout.write(JSON.stringify(res, null, 2) + "\n");
+          process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
         } else {
           process.stdout.write(formatFindingsText(`${res.target} [${res.profile}]`, res.findings));
         }
@@ -323,6 +380,7 @@ async function main(): Promise<void> {
         break;
       }
       case "lint-readme": {
+        const { lintReadme } = await import("./lint-readme.ts");
         const results = await Promise.all(
           command.targets.map((target) =>
             lintReadme({
@@ -334,7 +392,7 @@ async function main(): Promise<void> {
         );
         if (command.json) {
           const payload = results.length === 1 ? results[0] : { results };
-          process.stdout.write(JSON.stringify(payload, null, 2) + "\n");
+          process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
         } else {
           for (const res of results) {
             process.stdout.write(formatFindingsText(res.file, res.findings));
@@ -344,20 +402,45 @@ async function main(): Promise<void> {
         break;
       }
       case "lint-report": {
+        const { lintReport } = await import("./lint-report.ts");
         const res = await lintReport({
           file: command.file,
           cwd,
           strictPublic: command.strictPublic,
         });
         if (command.json) {
-          process.stdout.write(JSON.stringify(res, null, 2) + "\n");
+          process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
         } else {
           process.stdout.write(formatFindingsText(`${res.file} [${res.profile}]`, res.findings));
         }
         process.exit(hasErrors(res.findings) ? 1 : 0);
         break;
       }
+      case "report-build": {
+        const { buildReport } = await import("./report-build.ts");
+        const res = await buildReport({
+          specPath: command.spec,
+          outPath: command.out,
+          cwd,
+          lintMode: command.lintMode,
+          strictPublic: command.strictPublic,
+        });
+        if (command.json) {
+          process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+        } else {
+          process.stdout.write(
+            `Built ${res.out} (stylesheet=${res.stylesheet_source}, images=${res.embedded_images})\n`,
+          );
+          process.stdout.write(`Folio: ${res.folio_url}\n`);
+          if (res.lint_ran) {
+            process.stdout.write(formatFindingsText(`${res.out} [technical-report]`, res.findings));
+          }
+        }
+        process.exit(res.lint_ran && hasErrors(res.findings) ? 1 : 0);
+        break;
+      }
       case "context": {
+        const { buildContextOutput, formatContextText } = await import("./context.ts");
         const out = buildContextOutput({
           repoRoot: cwd,
           profile: command.profile,
@@ -365,7 +448,7 @@ async function main(): Promise<void> {
           strictPublic: command.strictPublic,
         });
         if (command.json) {
-          process.stdout.write(JSON.stringify(out, null, 2) + "\n");
+          process.stdout.write(`${JSON.stringify(out, null, 2)}\n`);
         } else {
           process.stdout.write(formatContextText(out));
         }
@@ -373,12 +456,13 @@ async function main(): Promise<void> {
         break;
       }
       case "media": {
+        const { runMediaCapture } = await import("./media.ts");
         const out = await runMediaCapture({
           manifestPath: command.manifest,
           cwd,
         });
         if (command.json) {
-          process.stdout.write(JSON.stringify(out, null, 2) + "\n");
+          process.stdout.write(`${JSON.stringify(out, null, 2)}\n`);
         } else {
           process.stdout.write(`Captured ${out.files.length} file(s) in ${out.out_dir}:\n`);
           for (const f of out.files) {
@@ -389,13 +473,14 @@ async function main(): Promise<void> {
         break;
       }
       case "extract": {
+        const { runExtract } = await import("./extract.ts");
         const out = await runExtract({
           target: command.target,
           outDir: command.outDir,
           cwd,
         });
         if (command.json) {
-          process.stdout.write(JSON.stringify(out, null, 2) + "\n");
+          process.stdout.write(`${JSON.stringify(out, null, 2)}\n`);
         } else {
           process.stdout.write(
             `Wrote ${out.tokens_file} (measure.mjs=${out.used_measure_script ? "yes" : "fallback"})\n`,

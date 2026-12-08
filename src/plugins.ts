@@ -3,18 +3,18 @@ import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { CORE_PROFILES } from "./profiles.ts";
 import {
-  DesignProjectConfigSchema,
-  PLUGIN_API_VERSION,
-  PluginManifestSchema,
-  PluginRequestSchema,
-  PluginResponseSchema,
-  TasteProfileSchema,
   type DesignProjectConfig,
+  DesignProjectConfigSchema,
   type DomSnapshot,
   type Finding,
+  PLUGIN_API_VERSION,
+  PluginManifestSchema,
   type PluginOutcome,
+  PluginRequestSchema,
+  PluginResponseSchema,
   type PluginScope,
   type TasteProfile,
+  TasteProfileSchema,
 } from "./schemas.ts";
 
 export interface DiscoveredPlugin {
@@ -139,7 +139,9 @@ function loadPluginDir(
     }
   }
   if (m.rules?.stylesheet) {
-    const resolved = isAbsolute(m.rules.stylesheet) ? m.rules.stylesheet : resolve(dir, m.rules.stylesheet);
+    const resolved = isAbsolute(m.rules.stylesheet)
+      ? m.rules.stylesheet
+      : resolve(dir, m.rules.stylesheet);
     resolvedAssets.stylesheet = resolved;
     assets[`${m.id}.stylesheet`] = resolved;
   }
@@ -395,7 +397,10 @@ export async function runLintPlugins(options: {
   readonly hook: "ui" | "readme" | "report";
   readonly files: readonly string[];
   readonly domSnapshot: DomSnapshot | null;
-}): Promise<{ readonly outcomes: readonly PluginOutcome[]; readonly findings: readonly Finding[] }> {
+}): Promise<{
+  readonly outcomes: readonly PluginOutcome[];
+  readonly findings: readonly Finding[];
+}> {
   const { context, hook, files, domSnapshot } = options;
   const outcomes: PluginOutcome[] = [];
   const findings: Finding[] = [];

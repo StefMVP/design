@@ -1,5 +1,5 @@
+import { type ProfileSource, type ResolvedDesignContext, resolveDesignContext } from "./plugins.ts";
 import { resolveBudget } from "./profiles.ts";
-import { resolveDesignContext, type ProfileSource, type ResolvedDesignContext } from "./plugins.ts";
 
 export type ContextTarget = "ui" | "readme" | "report";
 
@@ -164,5 +164,5 @@ export function formatContextText(out: ContextOutput): string {
     lines.push("plugins (0): none");
   }
 
-  return lines.join("\n") + "\n";
+  return `${lines.join("\n")}\n`;
 }

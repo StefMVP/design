@@ -8,12 +8,7 @@ export type Severity = z.infer<typeof SeveritySchema>;
 export const PluginScopeSchema = z.enum(["core", "global", "org", "project"]);
 export type PluginScope = z.infer<typeof PluginScopeSchema>;
 
-export const ProfileModeSchema = z.enum([
-  "utility",
-  "report",
-  "editorial",
-  "domain-media",
-]);
+export const ProfileModeSchema = z.enum(["utility", "report", "editorial", "domain-media"]);
 export type ProfileMode = z.infer<typeof ProfileModeSchema>;
 
 export const FindingSchema = z.object({

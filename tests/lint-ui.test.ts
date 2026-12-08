@@ -14,7 +14,10 @@ const UiJsonOutputSchema = z.object({
   findings: z.array(FindingSchema),
 });
 
-async function runCli(args: readonly string[], cwd: string): Promise<{ code: number; stdout: string; stderr: string }> {
+async function runCli(
+  args: readonly string[],
+  cwd: string,
+): Promise<{ code: number; stdout: string; stderr: string }> {
   const proc = Bun.spawn([BIN, ...args], {
     cwd,
     stdout: "pipe",
@@ -152,7 +155,10 @@ afterAll(() => {
 
 describe("design lint ui (real Chromium)", () => {
   test("prove-failure-first: known-bad UI fails with all expected lint_v2 + WCAG rules", async () => {
-    const res = await runCli(["lint", "ui", badHtml, "--profile", "dev-utility", "--json", "--strict-public"], tmpDir);
+    const res = await runCli(
+      ["lint", "ui", badHtml, "--profile", "dev-utility", "--json", "--strict-public"],
+      tmpDir,
+    );
     expect(res.code).toBe(1);
     const parsed = UiJsonOutputSchema.parse(JSON.parse(res.stdout));
     const rules = new Set(parsed.findings.map((f) => f.rule));
@@ -182,7 +188,10 @@ describe("design lint ui (real Chromium)", () => {
   }, 20000);
 
   test("clean UI passes with zero findings", async () => {
-    const res = await runCli(["lint", "ui", cleanHtml, "--profile", "dev-utility", "--json", "--strict-public"], tmpDir);
+    const res = await runCli(
+      ["lint", "ui", cleanHtml, "--profile", "dev-utility", "--json", "--strict-public"],
+      tmpDir,
+    );
     expect(res.code).toBe(0);
     const parsed = UiJsonOutputSchema.parse(JSON.parse(res.stdout));
     expect(parsed.findings).toEqual([]);
@@ -214,7 +223,10 @@ describe("design lint ui (real Chromium)", () => {
 </html>`,
       "utf8",
     );
-    const res = await runCli(["lint", "ui", lazyHtml, "--profile", "dev-utility", "--json", "--strict-public"], tmpDir);
+    const res = await runCli(
+      ["lint", "ui", lazyHtml, "--profile", "dev-utility", "--json", "--strict-public"],
+      tmpDir,
+    );
     expect(res.code).toBe(0);
     const parsed = UiJsonOutputSchema.parse(JSON.parse(res.stdout));
     expect(parsed.findings).toEqual([]);
@@ -260,15 +272,28 @@ describe("design lint ui (real Chromium)", () => {
     );
     writeFileSync(join(cleanSrc, "styles.css"), `main { color: #161614; }\n`, "utf8");
 
-    const badRes = await runCli(["lint", "ui", badSrc, "--profile", "dev-utility", "--json", "--strict-public"], tmpDir);
+    const badRes = await runCli(
+      ["lint", "ui", badSrc, "--profile", "dev-utility", "--json", "--strict-public"],
+      tmpDir,
+    );
     expect(badRes.code).toBe(1);
     const badParsed = UiJsonOutputSchema.parse(JSON.parse(badRes.stdout));
     const rules = new Set(badParsed.findings.map((f) => f.rule));
-    for (const r of ["middot-dump", "pipe-dump", "eyebrow", "copy/no-caption-slop", "parenthetical-title", "raw-id"]) {
+    for (const r of [
+      "middot-dump",
+      "pipe-dump",
+      "eyebrow",
+      "copy/no-caption-slop",
+      "parenthetical-title",
+      "raw-id",
+    ]) {
       expect(rules.has(r)).toBe(true);
     }
 
-    const cleanRes = await runCli(["lint", "ui", cleanSrc, "--profile", "dev-utility", "--json", "--strict-public"], tmpDir);
+    const cleanRes = await runCli(
+      ["lint", "ui", cleanSrc, "--profile", "dev-utility", "--json", "--strict-public"],
+      tmpDir,
+    );
     expect(cleanRes.code).toBe(0);
     const cleanParsed = UiJsonOutputSchema.parse(JSON.parse(cleanRes.stdout));
     expect(cleanParsed.findings).toEqual([]);
@@ -334,13 +359,21 @@ describe("design lint ui (real Chromium)", () => {
       "utf8",
     );
 
-    const badRes = await runCli(["lint", "ui", badChromeHtml, "--profile", "dev-utility", "--json", "--strict-public"], tmpDir);
+    const badRes = await runCli(
+      ["lint", "ui", badChromeHtml, "--profile", "dev-utility", "--json", "--strict-public"],
+      tmpDir,
+    );
     expect(badRes.code).toBe(1);
-    const badRules = new Set(UiJsonOutputSchema.parse(JSON.parse(badRes.stdout)).findings.map((f) => f.rule));
+    const badRules = new Set(
+      UiJsonOutputSchema.parse(JSON.parse(badRes.stdout)).findings.map((f) => f.rule),
+    );
     expect(badRules.has("layout/no-toolbar-wrap")).toBe(true);
     expect(badRules.has("layout/logo-min-ink-height")).toBe(true);
 
-    const goodRes = await runCli(["lint", "ui", goodChromeHtml, "--profile", "dev-utility", "--json", "--strict-public"], tmpDir);
+    const goodRes = await runCli(
+      ["lint", "ui", goodChromeHtml, "--profile", "dev-utility", "--json", "--strict-public"],
+      tmpDir,
+    );
     expect(goodRes.code).toBe(0);
     expect(UiJsonOutputSchema.parse(JSON.parse(goodRes.stdout)).findings).toEqual([]);
   }, 20000);
@@ -368,9 +401,15 @@ describe("design lint ui (real Chromium)", () => {
       "utf8",
     );
 
-    const res = await runCli(["lint", "ui", desktopOnlyHtml, "--profile", "dev-utility", "--json", "--strict-public"], tmpDir);
+    const res = await runCli(
+      ["lint", "ui", desktopOnlyHtml, "--profile", "dev-utility", "--json", "--strict-public"],
+      tmpDir,
+    );
     expect(res.code).toBe(1);
-    const json = JSON.parse(res.stdout) as { viewports: string[]; findings: { rule: string; message: string }[] };
+    const json = JSON.parse(res.stdout) as {
+      viewports: string[];
+      findings: { rule: string; message: string }[];
+    };
     expect(json.viewports).toEqual(["desktop:1440x900", "mobile:390x844"]);
     const rules = new Set(json.findings.map((f) => f.rule));
     expect(rules.has("overflow-x")).toBe(true);
@@ -420,7 +459,15 @@ describe("design lint ui (real Chromium)", () => {
     });
     try {
       const httpRes = await runCli(
-        ["lint", "ui", `http://127.0.0.1:${server.port}/missing`, "--profile", "dev-utility", "--json", "--strict-public"],
+        [
+          "lint",
+          "ui",
+          `http://127.0.0.1:${server.port}/missing`,
+          "--profile",
+          "dev-utility",
+          "--json",
+          "--strict-public",
+        ],
         tmpDir,
       );
       expect(httpRes.code).toBe(1);
@@ -505,7 +552,17 @@ describe("design lint ui (real Chromium)", () => {
     );
 
     const badRes = await runCli(
-      ["lint", "ui", collidingToolbarHtml, "--profile", "dev-utility", "--viewports", "desktop", "--json", "--strict-public"],
+      [
+        "lint",
+        "ui",
+        collidingToolbarHtml,
+        "--profile",
+        "dev-utility",
+        "--viewports",
+        "desktop",
+        "--json",
+        "--strict-public",
+      ],
       tmpDir,
     );
     expect(badRes.code).toBe(1);
@@ -515,7 +572,17 @@ describe("design lint ui (real Chromium)", () => {
     expect(badRules.has("layout/no-sibling-overlap")).toBe(true);
 
     const goodRes = await runCli(
-      ["lint", "ui", cleanToolbarHtml, "--profile", "dev-utility", "--viewports", "desktop", "--json", "--strict-public"],
+      [
+        "lint",
+        "ui",
+        cleanToolbarHtml,
+        "--profile",
+        "dev-utility",
+        "--viewports",
+        "desktop",
+        "--json",
+        "--strict-public",
+      ],
       tmpDir,
     );
     expect(goodRes.code).toBe(0);
@@ -523,7 +590,10 @@ describe("design lint ui (real Chromium)", () => {
   }, 20000);
 
   test("mobile/sheet-navbar-slice flags sliced navbar and right-aligned sheet action bar, passes full-screen and below-navbar sheets", async () => {
-    const buildSheetHtml = (sheetTopPx: number, actionAlign: "flex-start" | "flex-end"): string => `<!doctype html>
+    const buildSheetHtml = (
+      sheetTopPx: number,
+      actionAlign: "flex-start" | "flex-end",
+    ): string => `<!doctype html>
 <html lang="en">
 <head><meta charset="utf-8" /><style>
   * { box-sizing: border-box; }
@@ -560,7 +630,17 @@ describe("design lint ui (real Chromium)", () => {
     writeFileSync(belowNavHtml, buildSheetHtml(56, "flex-start"), "utf8");
 
     const slicedRes = await runCli(
-      ["lint", "ui", slicedHtml, "--profile", "dev-utility", "--viewports", "mobile", "--json", "--strict-public"],
+      [
+        "lint",
+        "ui",
+        slicedHtml,
+        "--profile",
+        "dev-utility",
+        "--viewports",
+        "mobile",
+        "--json",
+        "--strict-public",
+      ],
       tmpDir,
     );
     expect(slicedRes.code).toBe(1);
@@ -570,7 +650,17 @@ describe("design lint ui (real Chromium)", () => {
     expect(slicedRules.has("mobile/sheet-navbar-slice")).toBe(true);
 
     const rightRes = await runCli(
-      ["lint", "ui", rightAlignedActionsHtml, "--profile", "dev-utility", "--viewports", "mobile", "--json", "--strict-public"],
+      [
+        "lint",
+        "ui",
+        rightAlignedActionsHtml,
+        "--profile",
+        "dev-utility",
+        "--viewports",
+        "mobile",
+        "--json",
+        "--strict-public",
+      ],
       tmpDir,
     );
     expect(rightRes.code).toBe(1);
@@ -580,14 +670,34 @@ describe("design lint ui (real Chromium)", () => {
     expect(rightRules.has("mobile/sheet-navbar-slice")).toBe(true);
 
     const fullRes = await runCli(
-      ["lint", "ui", fullScreenHtml, "--profile", "dev-utility", "--viewports", "mobile", "--json", "--strict-public"],
+      [
+        "lint",
+        "ui",
+        fullScreenHtml,
+        "--profile",
+        "dev-utility",
+        "--viewports",
+        "mobile",
+        "--json",
+        "--strict-public",
+      ],
       tmpDir,
     );
     expect(fullRes.code).toBe(0);
     expect(UiJsonOutputSchema.parse(JSON.parse(fullRes.stdout)).findings).toEqual([]);
 
     const belowRes = await runCli(
-      ["lint", "ui", belowNavHtml, "--profile", "dev-utility", "--viewports", "mobile", "--json", "--strict-public"],
+      [
+        "lint",
+        "ui",
+        belowNavHtml,
+        "--profile",
+        "dev-utility",
+        "--viewports",
+        "mobile",
+        "--json",
+        "--strict-public",
+      ],
       tmpDir,
     );
     expect(belowRes.code).toBe(0);

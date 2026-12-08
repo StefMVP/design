@@ -4,16 +4,16 @@ import {
   contrastRatio,
   isLargeText,
   parseCssColor,
+  type RgbaColor,
   relativeLuminance,
   requiredContrastRatio,
-  type RgbaColor,
 } from "../src/contrast.ts";
 
 // Exact sRGB (0..255) -> OKLCH (L in 0..1, C >= 0, H in deg) reference converter
 // using Björn Ottosson / CSS Color 4 forward matrices for ground-truth verification.
 function srgbToLinear(c255: number): number {
   const s = c255 / 255;
-  return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
 }
 
 function srgbToOklch(r: number, g: number, b: number): { L: number; C: number; H: number } {
@@ -29,9 +29,9 @@ function srgbToOklch(r: number, g: number, b: number): { L: number; C: number; H
   const m_ = Math.cbrt(m);
   const s_ = Math.cbrt(s);
 
-  const L = 0.2104542553 * l_ + 0.7936177850 * m_ - 0.0040720468 * s_;
-  const a = 1.9779984951 * l_ - 2.4285922050 * m_ + 0.4505937099 * s_;
-  const bAxis = 0.0259040371 * l_ + 0.7827717662 * m_ - 0.8086757660 * s_;
+  const L = 0.2104542553 * l_ + 0.793617785 * m_ - 0.0040720468 * s_;
+  const a = 1.9779984951 * l_ - 2.428592205 * m_ + 0.4505937099 * s_;
+  const bAxis = 0.0259040371 * l_ + 0.7827717662 * m_ - 0.808675766 * s_;
 
   const C = Math.hypot(a, bAxis);
   let H = (Math.atan2(bAxis, a) * 180) / Math.PI;
@@ -69,7 +69,11 @@ describe("parseCssColor - rgb() and rgba()", () => {
     expectRgbClose(parseCssColor("rgb(11 21 36)"), { r: 11, g: 21, b: 36, a: 1 }, 0);
     expectRgbClose(parseCssColor("rgb(11 21 36 / 0.4)"), { r: 11, g: 21, b: 36, a: 0.4 }, 0);
     expectRgbClose(parseCssColor("rgb(11 21 36 / 40%)"), { r: 11, g: 21, b: 36, a: 0.4 }, 0);
-    expectRgbClose(parseCssColor("rgba(100% 0% 50% / 0.25)"), { r: 255, g: 0, b: 127.5, a: 0.25 }, 0.01);
+    expectRgbClose(
+      parseCssColor("rgba(100% 0% 50% / 0.25)"),
+      { r: 255, g: 0, b: 127.5, a: 0.25 },
+      0.01,
+    );
     expectRgbClose(parseCssColor("rgb(none 128 255 / none)"), { r: 0, g: 128, b: 255, a: 0 }, 0);
   });
 });
@@ -159,14 +163,30 @@ describe("parseCssColor - oklab() and color(srgb ...)", () => {
   test("parses oklab() with decimal, percentage, none, and alpha", () => {
     expectRgbClose(parseCssColor("oklab(1 0 0)"), { r: 255, g: 255, b: 255, a: 1 }, 0.1);
     expectRgbClose(parseCssColor("oklab(0 0 0 / 0.5)"), { r: 0, g: 0, b: 0, a: 0.5 }, 0.1);
-    expectRgbClose(parseCssColor("oklab(50% none none / 80%)"), parseCssColor("oklab(0.5 0 0 / 0.8)")!, 0.05);
+    const expected = parseCssColor("oklab(0.5 0 0 / 0.8)");
+    expect(expected).not.toBeNull();
+    if (expected) {
+      expectRgbClose(parseCssColor("oklab(50% none none / 80%)"), expected, 0.05);
+    }
   });
 
   test("parses color(srgb ...) with decimal, percentage, none, and alpha", () => {
     expectRgbClose(parseCssColor("color(srgb 1 0 0)"), { r: 255, g: 0, b: 0, a: 1 }, 0.01);
-    expectRgbClose(parseCssColor("color(srgb 0.043137 0.082353 0.141176)"), { r: 11, g: 21, b: 36, a: 1 }, 0.1);
-    expectRgbClose(parseCssColor("color(srgb 100% 50% 0% / 50%)"), { r: 255, g: 127.5, b: 0, a: 0.5 }, 0.01);
-    expectRgbClose(parseCssColor("color(srgb none 1 none / 0.25)"), { r: 0, g: 255, b: 0, a: 0.25 }, 0.01);
+    expectRgbClose(
+      parseCssColor("color(srgb 0.043137 0.082353 0.141176)"),
+      { r: 11, g: 21, b: 36, a: 1 },
+      0.1,
+    );
+    expectRgbClose(
+      parseCssColor("color(srgb 100% 50% 0% / 50%)"),
+      { r: 255, g: 127.5, b: 0, a: 0.5 },
+      0.01,
+    );
+    expectRgbClose(
+      parseCssColor("color(srgb none 1 none / 0.25)"),
+      { r: 0, g: 255, b: 0, a: 0.25 },
+      0.01,
+    );
   });
 
   test("rejects unsupported or malformed color strings", () => {
@@ -183,8 +203,11 @@ describe("parseCssColor - oklab() and color(srgb ...)", () => {
 
 describe("alpha compositing and contrast helpers", () => {
   test("composites translucent oklch over opaque background", () => {
-    const fg = parseCssColor("oklch(0 0 0 / 0.5)")!;
-    const bg = parseCssColor("rgb(255 255 255)")!;
+    const fg = parseCssColor("oklch(0 0 0 / 0.5)");
+    const bg = parseCssColor("rgb(255 255 255)");
+    expect(fg).not.toBeNull();
+    expect(bg).not.toBeNull();
+    if (!fg || !bg) return;
     const comp = compositeOver(fg, bg);
     expectRgbClose(comp, { r: 127.5, g: 127.5, b: 127.5, a: 1 }, 0.1);
   });
@@ -227,8 +250,9 @@ describe("deterministic property tests", () => {
     }
 
     for (let i = 0; i + 1 < colors.length; i += 2) {
-      const a = colors[i]!;
-      const b = colors[i + 1]!;
+      const a = colors[i];
+      const b = colors[i + 1];
+      if (!a || !b) continue;
       const ab = contrastRatio(a, b);
       const ba = contrastRatio(b, a);
       expect(ab).toBeGreaterThanOrEqual(1);

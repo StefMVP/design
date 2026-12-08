@@ -1,7 +1,7 @@
 import { existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { chromium, type Browser } from "playwright-core";
+import type { Browser } from "playwright-core";
 
 function findCachedPlaywrightChromium(): string[] {
   const cacheDir = join(homedir(), ".cache", "ms-playwright");
@@ -39,6 +39,7 @@ export function resolveChromiumExecutable(): string | undefined {
 }
 
 export async function launchChromium(): Promise<Browser> {
+  const { chromium } = await import("playwright-core");
   const executablePath = resolveChromiumExecutable();
   return chromium.launch({
     headless: true,

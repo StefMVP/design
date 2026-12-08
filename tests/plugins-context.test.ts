@@ -269,10 +269,14 @@ describe("Plugin API v1, 4-layer precedence, and --strict-public isolation", () 
     expect(uParsed.findings.some((f) => f.rule === "project-local/notice")).toBe(true);
 
     // With --strict-public: global-checker is skipped; local-checker warning only -> exit 0
-    const isolated = await runCli(["lint", "ui", sampleHtml, "--json", "--strict-public"], projectDir, {
-      DESIGN_CONFIG_DIR: configDir,
-      DESIGN_ORG_PLUGINS: orgDir,
-    });
+    const isolated = await runCli(
+      ["lint", "ui", sampleHtml, "--json", "--strict-public"],
+      projectDir,
+      {
+        DESIGN_CONFIG_DIR: configDir,
+        DESIGN_ORG_PLUGINS: orgDir,
+      },
+    );
     expect(isolated.code).toBe(0);
     const iParsed = UiPluginLintSchema.parse(JSON.parse(isolated.stdout));
     expect(iParsed.findings.some((f) => f.rule === "private-global/marker")).toBe(false);

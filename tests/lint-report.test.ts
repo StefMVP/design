@@ -14,7 +14,10 @@ const ReportJsonOutputSchema = z.object({
   findings: z.array(FindingSchema),
 });
 
-async function runCli(args: readonly string[], cwd: string): Promise<{ code: number; stdout: string; stderr: string }> {
+async function runCli(
+  args: readonly string[],
+  cwd: string,
+): Promise<{ code: number; stdout: string; stderr: string }> {
   const proc = Bun.spawn([BIN, ...args], {
     cwd,
     stdout: "pipe",

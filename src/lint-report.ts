@@ -101,7 +101,8 @@ export async function lintReport(options: {
         file: absPath,
         line: 0,
         message: `report <img> must use an embedded data:image/* URI (got "${img.src.slice(0, 80)}")`,
-        fix_hint: "Embed all report images as base64 data URIs so downloaded HTML and Folio views decode cleanly",
+        fix_hint:
+          "Embed all report images as base64 data URIs so downloaded HTML and Folio views decode cleanly",
       });
     }
   }
@@ -127,7 +128,8 @@ export async function lintReport(options: {
         file: absPath,
         line: 0,
         message: `<video> #${idx + 1} is missing a playback speed selector with 0.5x, 1x, 1.5x, and 2x options`,
-        fix_hint: "Add a visible speed <select> with 0.5x, 1x, 1.5x, and 2x options wired to video.playbackRate",
+        fix_hint:
+          "Add a visible speed <select> with 0.5x, 1x, 1.5x, and 2x options wired to video.playbackRate",
       });
     }
   }

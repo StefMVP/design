@@ -11,13 +11,25 @@ const MIN_BANNER_WIDTH_PX = 960;
 const MIN_BANNER_ASPECT = 1.6;
 const MAX_BANNER_ASPECT = 3.2;
 
-function readImageDimensions(absPath: string, ext: string): { readonly width: number; readonly height: number } | null {
+function readImageDimensions(
+  absPath: string,
+  ext: string,
+): { readonly width: number; readonly height: number } | null {
   try {
     const buf = readFileSync(absPath);
-    if (ext === ".png" && buf.length >= 24 && buf.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) {
+    if (
+      ext === ".png" &&
+      buf.length >= 24 &&
+      buf.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
+    ) {
       return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
     }
-    if (ext === ".webp" && buf.length >= 30 && buf.subarray(0, 4).toString("ascii") === "RIFF" && buf.subarray(8, 12).toString("ascii") === "WEBP") {
+    if (
+      ext === ".webp" &&
+      buf.length >= 30 &&
+      buf.subarray(0, 4).toString("ascii") === "RIFF" &&
+      buf.subarray(8, 12).toString("ascii") === "WEBP"
+    ) {
       const chunk = buf.subarray(12, 16).toString("ascii");
       if (chunk === "VP8X" && buf.length >= 30) {
         const w = 1 + buf.readUIntLE(24, 3);
@@ -32,7 +44,12 @@ function readImageDimensions(absPath: string, ext: string): { readonly width: nu
         return { width: (bits & 0x3fff) + 1, height: ((bits >> 14) & 0x3fff) + 1 };
       }
     }
-    if ((ext === ".jpg" || ext === ".jpeg") && buf.length >= 4 && buf[0] === 0xff && buf[1] === 0xd8) {
+    if (
+      (ext === ".jpg" || ext === ".jpeg") &&
+      buf.length >= 4 &&
+      buf[0] === 0xff &&
+      buf[1] === 0xd8
+    ) {
       let offset = 2;
       while (offset + 9 < buf.length) {
         if (buf[offset] !== 0xff) break;
@@ -73,25 +90,81 @@ const UNSLOP_PATTERNS: readonly ProsePattern[] = [
   { re: /\bdelv(e|es|ing)\b/i, label: "delve", fix: "Use 'read', 'inspect', or name the step" },
   { re: /\bleverag(e|es|ing)\b/i, label: "leverage", fix: "Use 'use'" },
   { re: /\butiliz(e|es|ing)\b/i, label: "utilize", fix: "Use 'use'" },
-  { re: /\bseamless(ly)?\b/i, label: "seamless", fix: "Say what works directly or omit the adjective" },
+  {
+    re: /\bseamless(ly)?\b/i,
+    label: "seamless",
+    fix: "Say what works directly or omit the adjective",
+  },
   { re: /\beffortless(ly)?\b/i, label: "effortless", fix: "State the concrete step or time" },
   { re: /\bholistic\b/i, label: "holistic", fix: "Name the parts" },
   { re: /\bempower(s|ing)?\b/i, label: "empower", fix: "Say who can now do what" },
-  { re: /\bsupercharg(e|es|ing)\b/i, label: "supercharge", fix: "State the concrete speedup or feature" },
+  {
+    re: /\bsupercharg(e|es|ing)\b/i,
+    label: "supercharge",
+    fix: "State the concrete speedup or feature",
+  },
   { re: /\brevolutioniz(e|es|ing)\b/i, label: "revolutionize", fix: "Say what changed" },
-  { re: /\b(transformative|groundbreaking|game[- ]changing|game changer)\b/i, label: "hype superlative", fix: "Say what actually changes" },
-  { re: /\b(cutting[- ]edge|bleeding[- ]edge|world[- ]class|best[- ]in[- ]class)\b/i, label: "unsupported superlative", fix: "Name the technology or benchmark" },
-  { re: /\b(turnkey|bespoke|synerg(y|ies)|paradigm|myriad|plethora|tapestry|unleash)\b/i, label: "AI-tell vocabulary", fix: "Replace buzzword with a plain word" },
-  { re: /\bblazing(ly)? fast\b/i, label: "blazing fast", fix: "Give a measured time or drop the cliché" },
+  {
+    re: /\b(transformative|groundbreaking|game[- ]changing|game changer)\b/i,
+    label: "hype superlative",
+    fix: "Say what actually changes",
+  },
+  {
+    re: /\b(cutting[- ]edge|bleeding[- ]edge|world[- ]class|best[- ]in[- ]class)\b/i,
+    label: "unsupported superlative",
+    fix: "Name the technology or benchmark",
+  },
+  {
+    re: /\b(turnkey|bespoke|synerg(y|ies)|paradigm|myriad|plethora|tapestry|unleash)\b/i,
+    label: "AI-tell vocabulary",
+    fix: "Replace buzzword with a plain word",
+  },
+  {
+    re: /\bblazing(ly)? fast\b/i,
+    label: "blazing fast",
+    fix: "Give a measured time or drop the cliché",
+  },
   // Promotional filler and classic AI cadence templates
-  { re: /\b(comprehensive solution|one[- ]stop shop|single pane of glass|future[- ]proof)\b/i, label: "marketing cliché", fix: "Name what the tool covers" },
-  { re: /\b(unlock(s|ing)? (the )?(full )?potential|unlocks? value|elevate your)\b/i, label: "promotional filler", fix: "Say what becomes possible" },
-  { re: /\b(in today['’]s fast[- ]paced|in the (ever|rapidly)[- ]evolving|in a world where|say goodbye to|look no further)\b/i, label: "throat-clearing opener", fix: "Delete the preamble and start with what the tool does" },
-  { re: /\b(it(?:'s| is) worth noting that|at the end of the day|moving forward|needless to say|without further ado)\b/i, label: "filler transition", fix: "Cut the filler phrase and state the point directly" },
-  { re: /\b(built from the ground up|designed to help you|(?:built|designed) with [^.!?\n]{1,40} in mind)\b/i, label: "AI framing cliché", fix: "State directly what the tool does" },
-  { re: /\bwhether you(?:'re| are)\b[^.!?\n]{1,80}\bor\b/i, label: "whether-you're-X-or-Y filler", fix: "Cut the audience preamble and state what the tool does" },
-  { re: /\b(?:not\s+(?:just|merely)\s+[^.!?\n]{1,60}(?:,|;|\.)\s*(?:it['’]s|this is|but\b)|(?:isn['’]t|aren['’]t)\s+(?:just|merely)\b|more than just (?:a|an)\s+[a-z-]+)/i, label: "negative parallelism ('not just X, it's Y')", fix: "Drop the rhetorical contrast and state what it is plainly" },
-  { re: /\b(the (?:backbone|lifeblood|heartbeat|language|currency|connective tissue) of|think of it as)\b/i, label: "metaphor cliché", fix: "Name the component and mechanism directly" },
+  {
+    re: /\b(comprehensive solution|one[- ]stop shop|single pane of glass|future[- ]proof)\b/i,
+    label: "marketing cliché",
+    fix: "Name what the tool covers",
+  },
+  {
+    re: /\b(unlock(s|ing)? (the )?(full )?potential|unlocks? value|elevate your)\b/i,
+    label: "promotional filler",
+    fix: "Say what becomes possible",
+  },
+  {
+    re: /\b(in today['’]s fast[- ]paced|in the (ever|rapidly)[- ]evolving|in a world where|say goodbye to|look no further)\b/i,
+    label: "throat-clearing opener",
+    fix: "Delete the preamble and start with what the tool does",
+  },
+  {
+    re: /\b(it(?:'s| is) worth noting that|at the end of the day|moving forward|needless to say|without further ado)\b/i,
+    label: "filler transition",
+    fix: "Cut the filler phrase and state the point directly",
+  },
+  {
+    re: /\b(built from the ground up|designed to help you|(?:built|designed) with [^.!?\n]{1,40} in mind)\b/i,
+    label: "AI framing cliché",
+    fix: "State directly what the tool does",
+  },
+  {
+    re: /\bwhether you(?:'re| are)\b[^.!?\n]{1,80}\bor\b/i,
+    label: "whether-you're-X-or-Y filler",
+    fix: "Cut the audience preamble and state what the tool does",
+  },
+  {
+    re: /\b(?:not\s+(?:just|merely)\s+[^.!?\n]{1,60}(?:,|;|\.)\s*(?:it['’]s|this is|but\b)|(?:isn['’]t|aren['’]t)\s+(?:just|merely)\b|more than just (?:a|an)\s+[a-z-]+)/i,
+    label: "negative parallelism ('not just X, it's Y')",
+    fix: "Drop the rhetorical contrast and state what it is plainly",
+  },
+  {
+    re: /\b(the (?:backbone|lifeblood|heartbeat|language|currency|connective tissue) of|think of it as)\b/i,
+    label: "metaphor cliché",
+    fix: "Name the component and mechanism directly",
+  },
 ];
 
 function extractProse(line: string): string {
@@ -116,7 +189,10 @@ export interface ReadmeLintResult {
   readonly plugins: readonly PluginOutcome[];
 }
 
-function resolveReadmePath(target: string, cwd: string): { readonly filePath: string; readonly repoRoot: string } {
+function resolveReadmePath(
+  target: string,
+  cwd: string,
+): { readonly filePath: string; readonly repoRoot: string } {
   const abs = resolve(cwd, target);
   if (!existsSync(abs)) {
     throw new Error(`README target does not exist: ${abs}`);
@@ -310,7 +386,8 @@ export async function lintReadme(options: {
         file: filePath,
         line: firstBadgeLine,
         message: `${badgeCount} badges in the README header (max 1)`,
-        fix_hint: "Remove the badge stack; put runtime and platform facts in Quick start and the license in License",
+        fix_hint:
+          "Remove the badge stack; put runtime and platform facts in Quick start and the license in License",
       });
     }
   }
@@ -350,7 +427,10 @@ export async function lintReadme(options: {
         }
       }
 
-      if (/(?:\u2014|&mdash;|&#8212;|&#x2014;)/i.test(proseOnly) || /\w\s+(?:\u2013|&ndash;|&#8211;)\s+\w/i.test(proseOnly)) {
+      if (
+        /(?:\u2014|&mdash;|&#8212;|&#x2014;)/i.test(proseOnly) ||
+        /\w\s+(?:\u2013|&ndash;|&#8211;)\s+\w/i.test(proseOnly)
+      ) {
         findings.push({
           severity: "error",
           rule: "readme/no-em-dash",
@@ -389,7 +469,12 @@ export async function lintReadme(options: {
   const isInsideThemedPicture = (charPos: number): boolean =>
     pictureBlockRanges.some((r) => charPos >= r.start && charPos <= r.end && r.hasThemeMedia);
 
-  const checkLocalAsset = (rawRef: string, lineNum: number, isImage: boolean, charPos: number): void => {
+  const checkLocalAsset = (
+    rawRef: string,
+    lineNum: number,
+    isImage: boolean,
+    charPos: number,
+  ): void => {
     if (isExternalOrAnchor(rawRef)) return;
     const cleaned = cleanLocalRef(rawRef);
     if (!cleaned) return;
@@ -430,14 +515,19 @@ export async function lintReadme(options: {
           file: filePath,
           line: lineNum,
           message: `image "${cleaned}" has no light/dark <picture> prefers-color-scheme pairing`,
-          fix_hint: "Wrap image in <picture> with prefers-color-scheme: dark/light <source> elements",
+          fix_hint:
+            "Wrap image in <picture> with prefers-color-scheme: dark/light <source> elements",
         });
       }
       if (/banner/i.test(basename(cleaned)) && !animated) {
         const dims = readImageDimensions(absPath, ext);
         if (dims && dims.height > 0) {
           const aspect = dims.width / dims.height;
-          if (dims.width < MIN_BANNER_WIDTH_PX || aspect < MIN_BANNER_ASPECT || aspect > MAX_BANNER_ASPECT) {
+          if (
+            dims.width < MIN_BANNER_WIDTH_PX ||
+            aspect < MIN_BANNER_ASPECT ||
+            aspect > MAX_BANNER_ASPECT
+          ) {
             findings.push({
               severity: "warning",
               rule: "readme/banner-dimensions",

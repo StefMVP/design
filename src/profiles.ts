@@ -167,9 +167,7 @@ export const CORE_PROFILES: ReadonlyMap<string, TasteProfile> = new Map<string, 
       hierarchy: {
         focal_point: "One clear visual focal point paired with concise typography.",
         header_style: "Editorial cover with restrained headline and compact proof.",
-        grouping: [
-          "Keep copy tight with zero eyebrows and zero feature tag soup.",
-        ],
+        grouping: ["Keep copy tight with zero eyebrows and zero feature tag soup."],
       },
       anti_patterns: {
         ban: [

@@ -82,7 +82,9 @@ function parseHueDegrees(token: string): number | null {
   return parseFiniteNumber(lower);
 }
 
-function splitSlashAlpha(body: string): { readonly main: string; readonly alpha: string | null } | null {
+function splitSlashAlpha(
+  body: string,
+): { readonly main: string; readonly alpha: string | null } | null {
   const parts = body.split("/");
   if (parts.length > 2) return null;
   const main = (parts[0] ?? "").trim();
@@ -93,17 +95,14 @@ function splitSlashAlpha(body: string): { readonly main: string; readonly alpha:
 
 function linearToSrgbChannel(linear: number): number {
   const clamped = clamp(linear, 0, 1);
-  const srgb =
-    clamped <= 0.0031308
-      ? 12.92 * clamped
-      : 1.055 * Math.pow(clamped, 1 / 2.4) - 0.055;
+  const srgb = clamped <= 0.0031308 ? 12.92 * clamped : 1.055 * clamped ** (1 / 2.4) - 0.055;
   return srgb * 255;
 }
 
 function oklabToRgba(L: number, a: number, b: number, alpha: number): RgbaColor {
   const l_ = L + 0.3963377774 * a + 0.2158037573 * b;
   const m_ = L - 0.1055613458 * a - 0.0638541728 * b;
-  const s_ = L - 0.0894841775 * a - 1.2914855480 * b;
+  const s_ = L - 0.0894841775 * a - 1.291485548 * b;
 
   const l = l_ * l_ * l_;
   const m = m_ * m_ * m_;
@@ -111,7 +110,7 @@ function oklabToRgba(L: number, a: number, b: number, alpha: number): RgbaColor 
 
   const linR = +4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s;
   const linG = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s;
-  const linB = -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s;
+  const linB = -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s;
 
   return {
     r: linearToSrgbChannel(linR),
@@ -234,7 +233,7 @@ export function compositeOver(fg: RgbaColor, bg: RgbaColor): RgbaColor {
 
 function linearizeChannel(channel: number): number {
   const s = Math.max(0, Math.min(255, channel)) / 255;
-  return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
 }
 
 export function relativeLuminance(color: RgbaColor): number {

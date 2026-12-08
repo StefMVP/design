@@ -1,0 +1,764 @@
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, extname, isAbsolute, resolve } from "node:path";
+import { z } from "zod";
+import { resolveDesignContext } from "./plugins.ts";
+import type { Finding } from "./schemas.ts";
+
+const FOLIO_BASE_URL = "http://127.0.0.1:7795/reports?r=";
+
+const ToneSchema = z.enum(["neutral", "accent", "good", "bad"]);
+
+const CalloutObjectSchema = z.object({
+  title: z.string().min(1).optional(),
+  text: z.string().min(1),
+  tone: ToneSchema.default("accent"),
+});
+
+const CalloutSchema = z.union([z.string().min(1), CalloutObjectSchema]);
+
+const StripItemSchema = z.object({
+  label: z.string().min(1),
+  value: z.union([z.string().min(1), z.number()]),
+  tone: z.enum(["good", "bad"]).optional(),
+});
+
+const BarRowSchema = z.object({
+  label: z.string().min(1),
+  value: z.number().finite().nonnegative(),
+  display: z.string().min(1),
+  before: z.boolean().default(false),
+});
+
+const CardItemSchema = z.object({
+  title: z.string().min(1),
+  summary: z.string().min(1).optional(),
+  svg: z.string().min(1).optional(),
+  bars: z.array(BarRowSchema).min(1).optional(),
+  bars_max: z.number().positive().optional(),
+  body: z.string().min(1).optional(),
+});
+
+const TableColumnSchema = z.union([
+  z.string().min(1),
+  z.object({
+    label: z.string().min(1),
+    numeric: z.boolean().default(false),
+  }),
+]);
+
+const TableCellSchema = z.union([z.string(), z.number()]);
+
+const InnerBlockSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("callout"),
+    title: z.string().min(1).optional(),
+    text: z.string().min(1),
+    tone: ToneSchema.default("accent"),
+  }),
+  z.object({
+    kind: z.literal("strip"),
+    items: z.array(StripItemSchema).min(1),
+  }),
+  z.object({
+    kind: z.literal("text"),
+    heading: z.string().min(1).optional(),
+    paragraphs: z.array(z.string().min(1)).min(1),
+  }),
+  z.object({
+    kind: z.literal("cards"),
+    heading: z.string().min(1).optional(),
+    cards: z.array(CardItemSchema).min(1),
+  }),
+  z.object({
+    kind: z.literal("bars"),
+    heading: z.string().min(1).optional(),
+    rows: z.array(BarRowSchema).min(1),
+    max: z.number().positive().optional(),
+  }),
+  z.object({
+    kind: z.literal("table"),
+    heading: z.string().min(1).optional(),
+    columns: z.array(TableColumnSchema).min(1),
+    rows: z.array(z.array(TableCellSchema)),
+  }),
+  z.object({
+    kind: z.literal("list"),
+    heading: z.string().min(1).optional(),
+    ordered: z.boolean().default(false),
+    items: z.array(z.string().min(1)).min(1),
+  }),
+  z.object({
+    kind: z.literal("image"),
+    heading: z.string().min(1).optional(),
+    src: z.string().min(1),
+    alt: z.string().min(1),
+    caption: z.string().min(1).optional(),
+    width: z.number().int().positive().optional(),
+    height: z.number().int().positive().optional(),
+  }),
+  z.object({
+    kind: z.literal("video"),
+    heading: z.string().min(1).optional(),
+    src: z.string().min(1),
+    caption: z.string().min(1).optional(),
+    poster: z.string().min(1).optional(),
+    width: z.number().int().positive().optional(),
+    height: z.number().int().positive().optional(),
+  }),
+  z.object({
+    kind: z.literal("code"),
+    heading: z.string().min(1).optional(),
+    code: z.string(),
+  }),
+]);
+
+const DetailsBlockSchema = z.object({
+  kind: z.literal("details"),
+  summary: z.string().min(1),
+  open: z.boolean().default(false),
+  blocks: z.array(InnerBlockSchema).min(1),
+});
+
+const SectionBlockSchema = z.union([InnerBlockSchema, DetailsBlockSchema]);
+
+export const ReportSpecSchema = z.object({
+  title: z.string().min(1),
+  timestamp: z.string().min(1).optional(),
+  verdict: z.string().min(1).optional(),
+  callout: CalloutSchema.optional(),
+  strip: z.array(StripItemSchema).min(1).optional(),
+  sections: z.array(SectionBlockSchema).default([]),
+});
+
+export type ReportSpec = z.infer<typeof ReportSpecSchema>;
+type InnerBlock = z.infer<typeof InnerBlockSchema>;
+type SectionBlock = z.infer<typeof SectionBlockSchema>;
+type BarRow = z.infer<typeof BarRowSchema>;
+type StripItem = z.infer<typeof StripItemSchema>;
+type CalloutObject = z.infer<typeof CalloutObjectSchema>;
+
+export interface ReportBuildResult {
+  readonly spec: string;
+  readonly out: string;
+  readonly folio_id: string;
+  readonly folio_url: string;
+  readonly stylesheet_source: "plugin:html-report-kit" | "builtin-fallback";
+  readonly embedded_images: number;
+  readonly lint_ran: boolean;
+  readonly findings: readonly Finding[];
+}
+
+const BUILTIN_REPORT_KIT_CSS = `/* Built-in light-mode fallback report styles (standalone when html-report-kit plugin is absent). */
+:root {
+  color-scheme: light;
+  --bg: #ffffff;
+  --surface: #f7f7f8;
+  --ink: #16181d;
+  --muted: #5b616e;
+  --rule: #e3e5e9;
+  --accent: #2557d6;
+  --good: #1f7a4d;
+  --bad: #b42318;
+  --radius: 6px;
+  --font: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--ink); }
+body { font: 14px/1.5 var(--font); font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased; }
+.bar {
+  display: flex; align-items: center; gap: 16px;
+  max-height: 76px; padding: 14px 32px;
+  border-bottom: 1px solid var(--rule); background: var(--bg);
+}
+.bar h1 { margin: 0; font-size: 18px; font-weight: 600; line-height: 1.3; white-space: nowrap; }
+.bar time { color: var(--muted); font-size: 13px; white-space: nowrap; }
+.bar .verdict { margin-left: auto; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wrap { width: 100%; max-width: 1200px; min-width: min(1140px, 100%); margin: 0 auto; padding: 24px 32px 48px; }
+@media (max-width: 1200px) { .wrap { min-width: 0; padding: 20px; } .bar { padding: 12px 20px; } }
+h2 { margin: 28px 0 10px; font-size: 16px; font-weight: 600; }
+h3 { margin: 18px 0 8px; font-size: 14px; font-weight: 600; }
+p, ul, ol { margin: 0 0 10px; max-width: 80ch; }
+a { color: var(--accent); }
+code, pre { font-family: var(--mono); font-size: 12.5px; }
+pre { margin: 0 0 12px; padding: 12px; overflow-x: auto; background: var(--surface); border: 1px solid var(--rule); border-radius: var(--radius); }
+.strip { display: flex; flex-wrap: wrap; gap: 0; margin: 0 0 16px; border-top: 1px solid var(--rule); border-bottom: 1px solid var(--rule); }
+.strip > * { padding: 8px 16px; font-size: 13px; color: var(--muted); border-right: 1px solid var(--rule); }
+.strip > *:first-child { padding-left: 0; }
+.strip > *:last-child { border-right: 0; }
+.strip b { color: var(--ink); font-weight: 600; font-size: 14px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 16px; margin: 0 0 16px; }
+.card { padding: 16px; background: var(--bg); border: 1px solid var(--rule); border-radius: var(--radius); }
+.card > h3:first-child { margin-top: 0; }
+.card svg { display: block; width: 100%; height: auto; }
+svg text { font-family: var(--font); font-size: 12px; fill: var(--ink); }
+svg .muted { fill: var(--muted); }
+svg .node { fill: var(--surface); stroke: var(--rule); }
+svg .edge { stroke: var(--muted); fill: none; }
+.bars { display: grid; gap: 6px; }
+.bars .row { display: grid; grid-template-columns: 160px 1fr 72px; align-items: center; gap: 10px; font-size: 13px; }
+.bars i { display: block; height: 10px; width: calc(var(--v, 0) * 100%); background: var(--accent); border-radius: 2px; }
+.bars i.before { background: #b8bfcc; }
+.bars b { text-align: right; font-weight: 600; }
+table { width: 100%; border-collapse: collapse; margin: 0 0 16px; font-size: 13px; }
+th, td { padding: 7px 10px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--rule); }
+th { font-weight: 600; color: var(--muted); }
+td.num, th.num { text-align: right; }
+.good { color: var(--good); }
+.bad { color: var(--bad); }
+details { margin: 12px 0; border: 1px solid var(--rule); border-radius: var(--radius); }
+details > summary { padding: 8px 12px; cursor: pointer; font-weight: 600; }
+details > :not(summary) { margin: 0 12px 12px; }
+img, video { max-width: 100%; height: auto; border: 1px solid var(--rule); border-radius: var(--radius); }`;
+
+const REPORT_BUILD_SUPPLEMENT_CSS = `/* report-build semantic helpers */
+.callout { margin: 0 0 16px; padding: 10px 14px; background: var(--surface); border: 1px solid var(--rule); border-left: 3px solid var(--accent); border-radius: var(--radius); }
+.callout.tone-neutral { border-left-color: var(--muted); }
+.callout.tone-good { border-left-color: var(--good); }
+.callout.tone-bad { border-left-color: var(--bad); }
+.callout-title { font-weight: 600; margin: 0 0 4px; }
+.callout p:last-child { margin-bottom: 0; }
+.card-summary { color: var(--muted); font-size: 13px; margin: 0 0 10px; }
+.card-body { margin: 10px 0 0; font-size: 13px; }
+figure.media-block { margin: 0 0 16px; }
+figure.media-block figcaption { margin-top: 6px; font-size: 13px; color: var(--muted); }
+.video-controls { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 13px; color: var(--muted); }
+.video-controls select { font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--rule); border-radius: var(--radius); padding: 4px 8px; min-height: 28px; }`;
+
+const IMAGE_MIME_BY_EXT: Readonly<Record<string, string>> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".svg": "image/svg+xml",
+  ".avif": "image/avif",
+};
+
+const VIDEO_MIME_BY_EXT: Readonly<Record<string, string>> = {
+  ".mp4": "video/mp4",
+  ".webm": "video/webm",
+  ".ogg": "video/ogg",
+  ".ogv": "video/ogg",
+  ".mov": "video/quicktime",
+};
+
+const UNSAFE_SVG_PATTERNS: readonly { readonly re: RegExp; readonly label: string }[] = [
+  { re: /<script\b/i, label: "<script>" },
+  { re: /\bon[a-z]+\s*=/i, label: "inline event handler" },
+  { re: /javascript:/i, label: "javascript: URL" },
+  { re: /\blocalStorage\b/, label: "localStorage" },
+  { re: /\bsessionStorage\b/, label: "sessionStorage" },
+  { re: /\bcontentDocument\b/, label: "contentDocument" },
+  { re: /<base\b/i, label: "<base>" },
+];
+
+export function computeFolioId(absFilePath: string): string {
+  return createHash("sha256").update(absFilePath).digest("hex").slice(0, 12);
+}
+
+export function formatFolioUrl(folioId: string): string {
+  return `${FOLIO_BASE_URL}${folioId}`;
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function defaultTimestampUtc(): string {
+  return `${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC`;
+}
+
+function verifyImageHeader(buf: Buffer, mime: string, sourceLabel: string): void {
+  const normalized = mime.toLowerCase();
+  if (buf.length === 0) {
+    throw new Error(`Image "${sourceLabel}" is empty`);
+  }
+
+  if (normalized === "image/png") {
+    const pngSig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const validSig = buf.length >= 24 && buf.subarray(0, 8).equals(pngSig);
+    const validIhdr = validSig && buf.subarray(12, 16).toString("ascii") === "IHDR";
+    const width = validIhdr ? buf.readUInt32BE(16) : 0;
+    const height = validIhdr ? buf.readUInt32BE(20) : 0;
+    if (!validIhdr || width === 0 || height === 0) {
+      throw new Error(`Image "${sourceLabel}" failed PNG decode header check`);
+    }
+    return;
+  }
+
+  if (normalized === "image/jpeg" || normalized === "image/jpg") {
+    if (buf.length < 4 || buf[0] !== 0xff || buf[1] !== 0xd8 || buf[2] !== 0xff) {
+      throw new Error(`Image "${sourceLabel}" failed JPEG decode header check`);
+    }
+    return;
+  }
+
+  if (normalized === "image/webp") {
+    const isRiff = buf.length >= 16 && buf.subarray(0, 4).toString("ascii") === "RIFF";
+    const isWebp = isRiff && buf.subarray(8, 12).toString("ascii") === "WEBP";
+    if (!isWebp) {
+      throw new Error(`Image "${sourceLabel}" failed WebP decode header check`);
+    }
+    return;
+  }
+
+  if (normalized === "image/gif") {
+    const sig = buf.length >= 14 ? buf.subarray(0, 6).toString("ascii") : "";
+    const width = buf.length >= 14 ? buf.readUInt16LE(6) : 0;
+    const height = buf.length >= 14 ? buf.readUInt16LE(8) : 0;
+    if ((sig !== "GIF87a" && sig !== "GIF89a") || width === 0 || height === 0) {
+      throw new Error(`Image "${sourceLabel}" failed GIF decode header check`);
+    }
+    return;
+  }
+
+  if (normalized === "image/avif") {
+    const box = buf.length >= 12 ? buf.subarray(4, 12).toString("ascii") : "";
+    if (!box.startsWith("ftyp") || !/(avif|avis|mif1)/.test(box)) {
+      throw new Error(`Image "${sourceLabel}" failed AVIF decode header check`);
+    }
+    return;
+  }
+
+  if (normalized === "image/svg+xml") {
+    const svgText = buf.toString("utf8");
+    if (!/<svg\b/i.test(svgText) || !/<\/svg>/i.test(svgText)) {
+      throw new Error(`Image "${sourceLabel}" failed SVG decode header check`);
+    }
+    return;
+  }
+
+  throw new Error(`Unsupported image MIME type "${mime}" for "${sourceLabel}"`);
+}
+
+function embedImageSource(src: string, specDir: string): string {
+  const trimmed = src.trim();
+  if (trimmed.startsWith("data:")) {
+    const match = trimmed.match(/^data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/i);
+    if (!match?.[1] || !match[2]) {
+      throw new Error(`Invalid base64 image data URI: "${trimmed.slice(0, 64)}"`);
+    }
+    const mime = match[1].toLowerCase();
+    const cleaned = match[2].replace(/\s+/g, "");
+    const decoded = Buffer.from(cleaned, "base64");
+    verifyImageHeader(decoded, mime, "data-uri");
+    return `data:${mime};base64,${cleaned}`;
+  }
+
+  if (/^https?:\/\//i.test(trimmed)) {
+    throw new Error(
+      `Remote image URL "${trimmed}" is not supported in Folio reports; provide a local file path or data:image/* URI`,
+    );
+  }
+
+  const absPath = isAbsolute(trimmed) ? trimmed : resolve(specDir, trimmed);
+  if (!existsSync(absPath)) {
+    throw new Error(`Image file does not exist: ${absPath}`);
+  }
+  const ext = extname(absPath).toLowerCase();
+  const mime = IMAGE_MIME_BY_EXT[ext];
+  if (!mime) {
+    throw new Error(`Unsupported image file extension "${ext}" for ${absPath}`);
+  }
+  const buf = readFileSync(absPath);
+  verifyImageHeader(buf, mime, absPath);
+  return `data:${mime};base64,${buf.toString("base64")}`;
+}
+
+function resolveVideoSource(src: string, specDir: string): string {
+  const trimmed = src.trim();
+  if (trimmed.startsWith("data:video/") || /^https?:\/\//i.test(trimmed)) {
+    return trimmed;
+  }
+  const absPath = isAbsolute(trimmed) ? trimmed : resolve(specDir, trimmed);
+  if (!existsSync(absPath)) {
+    throw new Error(`Video file does not exist: ${absPath}`);
+  }
+  const ext = extname(absPath).toLowerCase();
+  const mime = VIDEO_MIME_BY_EXT[ext];
+  if (!mime) {
+    throw new Error(`Unsupported video file extension "${ext}" for ${absPath}`);
+  }
+  const buf = readFileSync(absPath);
+  if (buf.length === 0) {
+    throw new Error(`Video file is empty: ${absPath}`);
+  }
+  return `data:${mime};base64,${buf.toString("base64")}`;
+}
+
+function validateInlineSvg(svg: string): string {
+  const trimmed = svg.trim();
+  if (!/^<svg\b/i.test(trimmed) || !/<\/svg>$/i.test(trimmed)) {
+    throw new Error("Inline card SVG must start with <svg> and end with </svg>");
+  }
+  for (const pat of UNSAFE_SVG_PATTERNS) {
+    if (pat.re.test(trimmed)) {
+      throw new Error(`Disallowed pattern in inline SVG: ${pat.label}`);
+    }
+  }
+  return trimmed;
+}
+
+function resolveStylesheet(options: {
+  readonly repoRoot: string;
+  readonly strictPublic: boolean;
+}): {
+  readonly css: string;
+  readonly source: "plugin:html-report-kit" | "builtin-fallback";
+} {
+  const ctx = resolveDesignContext({
+    repoRoot: options.repoRoot,
+    strictPublic: options.strictPublic,
+  });
+  const pluginCssPath = ctx.assetPaths["html-report-kit.stylesheet"];
+  if (pluginCssPath && existsSync(pluginCssPath)) {
+    return {
+      css: readFileSync(pluginCssPath, "utf8"),
+      source: "plugin:html-report-kit",
+    };
+  }
+  return {
+    css: BUILTIN_REPORT_KIT_CSS,
+    source: "builtin-fallback",
+  };
+}
+
+interface RenderState {
+  readonly specDir: string;
+  embeddedImages: number;
+  videoCount: number;
+}
+
+function renderCallout(callout: CalloutObject): string {
+  const toneClass = callout.tone === "accent" ? "" : ` tone-${callout.tone}`;
+  const titleHtml = callout.title
+    ? `<div class="callout-title">${escapeHtml(callout.title)}</div>`
+    : "";
+  return `<div class="callout${toneClass}">${titleHtml}<p>${escapeHtml(callout.text)}</p></div>`;
+}
+
+function renderStrip(items: readonly StripItem[]): string {
+  const cells = items.map((item) => {
+    const toneAttr = item.tone ? ` class="${item.tone}"` : "";
+    return `<span>${escapeHtml(item.label)} <b${toneAttr}>${escapeHtml(String(item.value))}</b></span>`;
+  });
+  return `<div class="strip">${cells.join("")}</div>`;
+}
+
+function renderBars(rows: readonly BarRow[], explicitMax?: number): string {
+  const peak =
+    explicitMax ?? (rows.some((r) => r.value > 1) ? Math.max(...rows.map((r) => r.value), 1) : 1);
+  const items = rows.map((row) => {
+    const ratio = peak > 0 ? Math.max(0, Math.min(1, row.value / peak)) : 0;
+    const barClass = row.before ? ' class="before"' : "";
+    return `<div class="row"><span>${escapeHtml(row.label)}</span><i${barClass} style="--v:${ratio.toFixed(4)}"></i><b>${escapeHtml(row.display)}</b></div>`;
+  });
+  return `<div class="bars">${items.join("")}</div>`;
+}
+
+function renderHeading(heading: string | undefined, level: 2 | 3): string {
+  if (!heading) return "";
+  return `<h${level}>${escapeHtml(heading)}</h${level}>`;
+}
+
+function renderInnerBlock(block: InnerBlock, state: RenderState, headingLevel: 2 | 3): string {
+  switch (block.kind) {
+    case "callout":
+      return renderCallout({ title: block.title, text: block.text, tone: block.tone });
+    case "strip":
+      return renderStrip(block.items);
+    case "text": {
+      const ps = block.paragraphs.map((p) => `<p>${escapeHtml(p)}</p>`).join("\n");
+      return `${renderHeading(block.heading, headingLevel)}${ps}`;
+    }
+    case "cards": {
+      const cardsHtml = block.cards
+        .map((card) => {
+          const parts: string[] = [`<h3>${escapeHtml(card.title)}</h3>`];
+          if (card.summary) {
+            parts.push(`<p class="card-summary">${escapeHtml(card.summary)}</p>`);
+          }
+          if (card.svg) {
+            parts.push(validateInlineSvg(card.svg));
+          }
+          if (card.bars) {
+            parts.push(renderBars(card.bars, card.bars_max));
+          }
+          if (card.body) {
+            parts.push(`<p class="card-body">${escapeHtml(card.body)}</p>`);
+          }
+          return `<div class="card">${parts.join("\n")}</div>`;
+        })
+        .join("\n");
+      return `${renderHeading(block.heading, headingLevel)}<div class="grid">${cardsHtml}</div>`;
+    }
+    case "bars": {
+      const barsHtml = renderBars(block.rows, block.max);
+      return `${renderHeading(block.heading, headingLevel)}<div class="card">${barsHtml}</div>`;
+    }
+    case "table": {
+      const normalizedCols = block.columns.map((c) =>
+        typeof c === "string" ? { label: c, numeric: false } : c,
+      );
+      const headCells = normalizedCols
+        .map((c) => `<th${c.numeric ? ' class="num"' : ""}>${escapeHtml(c.label)}</th>`)
+        .join("");
+      const bodyRows = block.rows
+        .map((row) => {
+          const cells = normalizedCols
+            .map((col, idx) => {
+              const cell = row[idx];
+              const text = cell === undefined ? "" : String(cell);
+              return `<td${col.numeric ? ' class="num"' : ""}>${escapeHtml(text)}</td>`;
+            })
+            .join("");
+          return `<tr>${cells}</tr>`;
+        })
+        .join("\n");
+      return `${renderHeading(block.heading, headingLevel)}<table><thead><tr>${headCells}</tr></thead><tbody>${bodyRows}</tbody></table>`;
+    }
+    case "list": {
+      const tag = block.ordered ? "ol" : "ul";
+      const itemsHtml = block.items.map((item) => `<li>${escapeHtml(item)}</li>`).join("\n");
+      return `${renderHeading(block.heading, headingLevel)}<${tag}>${itemsHtml}</${tag}>`;
+    }
+    case "image": {
+      const dataUri = embedImageSource(block.src, state.specDir);
+      state.embeddedImages += 1;
+      const wAttr = block.width ? ` width="${block.width}"` : "";
+      const hAttr = block.height ? ` height="${block.height}"` : "";
+      const capHtml = block.caption ? `<figcaption>${escapeHtml(block.caption)}</figcaption>` : "";
+      return `${renderHeading(block.heading, headingLevel)}<figure class="media-block"><img src="${dataUri}" alt="${escapeHtml(block.alt)}"${wAttr}${hAttr} />${capHtml}</figure>`;
+    }
+    case "video": {
+      state.videoCount += 1;
+      const vidId = `report-video-${state.videoCount}`;
+      const selId = `report-video-speed-${state.videoCount}`;
+      const resolvedSrc = resolveVideoSource(block.src, state.specDir);
+      let posterAttr = "";
+      if (block.poster) {
+        const posterUri = embedImageSource(block.poster, state.specDir);
+        state.embeddedImages += 1;
+        posterAttr = ` poster="${posterUri}"`;
+      }
+      const wAttr = block.width ? ` width="${block.width}"` : "";
+      const hAttr = block.height ? ` height="${block.height}"` : "";
+      const capHtml = block.caption ? `<figcaption>${escapeHtml(block.caption)}</figcaption>` : "";
+      return [
+        renderHeading(block.heading, headingLevel),
+        `<figure class="media-block">`,
+        `<video id="${vidId}" controls preload="metadata" src="${escapeHtml(resolvedSrc)}"${posterAttr}${wAttr}${hAttr}></video>`,
+        `<div class="video-controls">`,
+        `<label for="${selId}">Speed</label>`,
+        `<select id="${selId}" data-video-speed="${vidId}">`,
+        `<option value="0.5">0.5x</option>`,
+        `<option value="1" selected>1x</option>`,
+        `<option value="1.5">1.5x</option>`,
+        `<option value="2">2x</option>`,
+        `</select>`,
+        `</div>`,
+        capHtml,
+        `</figure>`,
+      ].join("\n");
+    }
+    case "code":
+      return `${renderHeading(block.heading, headingLevel)}<pre><code>${escapeHtml(block.code)}</code></pre>`;
+    default: {
+      const _exhaustive: never = block;
+      return _exhaustive;
+    }
+  }
+}
+
+function renderSection(section: SectionBlock, state: RenderState): string {
+  if (section.kind === "details") {
+    const openAttr = section.open ? " open" : "";
+    const inner = section.blocks.map((b) => renderInnerBlock(b, state, 3)).join("\n");
+    return `<details${openAttr}><summary>${escapeHtml(section.summary)}</summary><div>${inner}</div></details>`;
+  }
+  return renderInnerBlock(section, state, 2);
+}
+
+const FOLIO_RESIZE_SCRIPT = `<script>
+(function () {
+  function sendHeight() {
+    if (window.parent && window.parent !== window) {
+      var h = document.documentElement.scrollHeight || (document.body ? document.body.scrollHeight : 0) || 0;
+      window.parent.postMessage({ type: "folio:height", height: h }, "*");
+    }
+  }
+  if (typeof ResizeObserver !== "undefined") {
+    var ro = new ResizeObserver(sendHeight);
+    ro.observe(document.documentElement);
+  }
+  window.addEventListener("load", sendHeight);
+  window.addEventListener("resize", sendHeight);
+  document.addEventListener("toggle", sendHeight, true);
+  sendHeight();
+})();
+</script>`;
+
+const VIDEO_SPEED_SCRIPT = `<script>
+(function () {
+  var selectors = document.querySelectorAll("select[data-video-speed]");
+  for (var i = 0; i < selectors.length; i += 1) {
+    (function (sel) {
+      var targetId = sel.getAttribute("data-video-speed");
+      var video = targetId ? document.getElementById(targetId) : null;
+      if (!video) return;
+      sel.addEventListener("change", function () {
+        var rate = Number(sel.value);
+        if (Number.isFinite(rate) && rate > 0) {
+          video.playbackRate = rate;
+        }
+      });
+    })(selectors[i]);
+  }
+})();
+</script>`;
+
+export function renderReportHtml(options: {
+  readonly spec: ReportSpec;
+  readonly specDir: string;
+  readonly css: string;
+}): { readonly html: string; readonly embeddedImages: number } {
+  const { spec, specDir, css } = options;
+  const state: RenderState = {
+    specDir,
+    embeddedImages: 0,
+    videoCount: 0,
+  };
+
+  const timestamp = spec.timestamp ?? defaultTimestampUtc();
+  const verdictHtml = spec.verdict
+    ? `<span class="verdict">${escapeHtml(spec.verdict)}</span>`
+    : "";
+
+  const bodyParts: string[] = [];
+  if (spec.callout) {
+    const calloutObj: CalloutObject =
+      typeof spec.callout === "string" ? { text: spec.callout, tone: "accent" } : spec.callout;
+    bodyParts.push(renderCallout(calloutObj));
+  }
+  if (spec.strip) {
+    bodyParts.push(renderStrip(spec.strip));
+  }
+  for (const section of spec.sections) {
+    bodyParts.push(renderSection(section, state));
+  }
+
+  const scripts =
+    state.videoCount > 0 ? `${VIDEO_SPEED_SCRIPT}\n${FOLIO_RESIZE_SCRIPT}` : FOLIO_RESIZE_SCRIPT;
+
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>${escapeHtml(spec.title)}</title>
+<style>
+${css.trim()}
+${REPORT_BUILD_SUPPLEMENT_CSS}
+</style>
+</head>
+<body>
+<header class="bar">
+  <h1>${escapeHtml(spec.title)}</h1>
+  <time>${escapeHtml(timestamp)}</time>
+  ${verdictHtml}
+</header>
+<main class="wrap">
+${bodyParts.join("\n")}
+</main>
+${scripts}
+</body>
+</html>
+`;
+
+  return { html, embeddedImages: state.embeddedImages };
+}
+
+export async function buildReport(options: {
+  readonly specPath: string;
+  readonly outPath: string;
+  readonly cwd: string;
+  readonly lintMode: "lint" | "skip";
+  readonly strictPublic: boolean;
+}): Promise<ReportBuildResult> {
+  const absSpec = resolve(options.cwd, options.specPath);
+  if (!existsSync(absSpec)) {
+    throw new Error(`Report spec file does not exist: ${absSpec}`);
+  }
+
+  let rawJson: unknown;
+  try {
+    rawJson = JSON.parse(readFileSync(absSpec, "utf8"));
+  } catch (err) {
+    throw new Error(`Invalid JSON in report spec ${absSpec}: ${String(err)}`);
+  }
+
+  const parsed = ReportSpecSchema.safeParse(rawJson);
+  if (!parsed.success) {
+    const issues = parsed.error.issues
+      .map((i) => `${i.path.join(".") || "<root>"}: ${i.message}`)
+      .join("; ");
+    throw new Error(`Invalid report spec ${absSpec}: ${issues}`);
+  }
+
+  const absOut = resolve(options.cwd, options.outPath);
+  const specDir = dirname(absSpec);
+  const stylesheet = resolveStylesheet({
+    repoRoot: dirname(absOut),
+    strictPublic: options.strictPublic,
+  });
+
+  const rendered = renderReportHtml({
+    spec: parsed.data,
+    specDir,
+    css: stylesheet.css,
+  });
+
+  mkdirSync(dirname(absOut), { recursive: true });
+  writeFileSync(absOut, rendered.html, "utf8");
+
+  const folioId = computeFolioId(absOut);
+  const folioUrl = formatFolioUrl(folioId);
+
+  if (options.lintMode === "skip") {
+    return {
+      spec: absSpec,
+      out: absOut,
+      folio_id: folioId,
+      folio_url: folioUrl,
+      stylesheet_source: stylesheet.source,
+      embedded_images: rendered.embeddedImages,
+      lint_ran: false,
+      findings: [],
+    };
+  }
+
+  const { lintReport } = await import("./lint-report.ts");
+  const lintResult = await lintReport({
+    file: absOut,
+    cwd: options.cwd,
+    strictPublic: options.strictPublic,
+  });
+
+  return {
+    spec: absSpec,
+    out: absOut,
+    folio_id: folioId,
+    folio_url: folioUrl,
+    stylesheet_source: stylesheet.source,
+    embedded_images: rendered.embeddedImages,
+    lint_ran: true,
+    findings: lintResult.findings,
+  };
+}

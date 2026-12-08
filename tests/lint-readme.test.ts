@@ -30,7 +30,10 @@ function makePngHeader(width: number, height: number): Buffer {
   return buf;
 }
 
-async function runCli(args: readonly string[], cwd: string): Promise<{ code: number; stdout: string; stderr: string }> {
+async function runCli(
+  args: readonly string[],
+  cwd: string,
+): Promise<{ code: number; stdout: string; stderr: string }> {
   const proc = Bun.spawn([BIN, ...args], {
     cwd,
     stdout: "pipe",
@@ -125,7 +128,9 @@ describe("design lint readme", () => {
     expect(rules.has("readme/image-kb-budget")).toBe(true);
     expect(rules.has("readme/theme-picture-pairing")).toBe(true);
 
-    const unslopMsgs = parsed.findings.filter((f) => f.rule === "readme/unslop").map((f) => f.message);
+    const unslopMsgs = parsed.findings
+      .filter((f) => f.rule === "readme/unslop")
+      .map((f) => f.message);
     expect(unslopMsgs.some((m) => m.includes("negative parallelism"))).toBe(true);
     expect(unslopMsgs.some((m) => m.includes("whether-you're-X-or-Y"))).toBe(true);
     expect(unslopMsgs.some((m) => m.includes("AI framing"))).toBe(true);
@@ -167,7 +172,10 @@ describe("design lint readme", () => {
       "utf8",
     );
 
-    const badRes = await runCli(["lint", "readme", htmlBadDir, "--json", "--strict-public"], tmpDir);
+    const badRes = await runCli(
+      ["lint", "readme", htmlBadDir, "--json", "--strict-public"],
+      tmpDir,
+    );
     expect(badRes.code).toBe(1);
     const badParsed = ReadmeJsonOutputSchema.parse(JSON.parse(badRes.stdout));
     expect(badParsed.intro_words).toBeGreaterThan(25);
@@ -197,7 +205,10 @@ describe("design lint readme", () => {
       "utf8",
     );
 
-    const goodRes = await runCli(["lint", "readme", htmlGoodDir, "--json", "--strict-public"], tmpDir);
+    const goodRes = await runCli(
+      ["lint", "readme", htmlGoodDir, "--json", "--strict-public"],
+      tmpDir,
+    );
     expect(goodRes.code).toBe(0);
     const goodParsed = ReadmeJsonOutputSchema.parse(JSON.parse(goodRes.stdout));
     expect(goodParsed.intro_words).toBe(13);
@@ -205,7 +216,10 @@ describe("design lint readme", () => {
   });
 
   test("multi-target CLI lints multiple README paths in one call", async () => {
-    const res = await runCli(["lint", "readme", badDir, cleanDir, "--json", "--strict-public"], tmpDir);
+    const res = await runCli(
+      ["lint", "readme", badDir, cleanDir, "--json", "--strict-public"],
+      tmpDir,
+    );
     expect(res.code).toBe(1);
     const parsed = MultiReadmeJsonOutputSchema.parse(JSON.parse(res.stdout));
     expect(parsed.results.length).toBe(2);

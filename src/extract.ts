@@ -167,13 +167,21 @@ export async function runExtract(options: {
       proc.exited,
     ]);
     if (exitCode !== 0) {
-      throw new Error(`measure.mjs failed (${exitCode}): ${stderrText.trim() || stdoutText.trim()}`);
+      throw new Error(
+        `measure.mjs failed (${exitCode}): ${stderrText.trim() || stdoutText.trim()}`,
+      );
     }
     usedMeasure = true;
     colors = extractHexColors(stdoutText);
 
     // Also inspect any generated digest/palette files inside outDir
-    for (const candidate of ["digest.json", "palette.json", "digest.md", "palette.txt", "style.json"]) {
+    for (const candidate of [
+      "digest.json",
+      "palette.json",
+      "digest.md",
+      "palette.txt",
+      "style.json",
+    ]) {
       const p = join(outDir, candidate);
       if (existsSync(p)) {
         const content = readFileSync(p, "utf8");
@@ -183,9 +191,7 @@ export async function runExtract(options: {
       }
     }
   } else if (!isImageFile(resolvedTarget)) {
-    const targetUrl = isUrl(resolvedTarget)
-      ? resolvedTarget
-      : pathToFileURL(resolvedTarget).href;
+    const targetUrl = isUrl(resolvedTarget) ? resolvedTarget : pathToFileURL(resolvedTarget).href;
     const extracted = await fallbackPlaywrightTokens(targetUrl);
     colors = [...extracted.colors];
     fontSans = extracted.fontSans;

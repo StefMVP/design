@@ -41,6 +41,8 @@ test("one CI badge in the header passes", async () => {
 });
 
 test("badges below the first H2 are not the header", async () => {
-  const r = await lint(`# tool\n\nShort intro.\n\n## Status\n\n${badge("a")}\n${badge("b")}\n${badge("c")}\n`);
+  const r = await lint(
+    `# tool\n\nShort intro.\n\n## Status\n\n${badge("a")}\n${badge("b")}\n${badge("c")}\n`,
+  );
   expect(r.rules).not.toContain("readme/no-badge-stack");
 });
