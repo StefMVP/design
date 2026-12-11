@@ -20,6 +20,7 @@ export const VIEWPORT_SCOPED_RULES = new Set([
   "utility/header-height-cap",
   "layout/no-toolbar-wrap",
   "layout/no-sibling-overlap",
+  "layout/no-clipped-controls",
   "layout/sibling-button-ratio",
   "layout/logo-min-ink-height",
   "layout/no-left-sidebar",
@@ -29,6 +30,8 @@ export const VIEWPORT_SCOPED_RULES = new Set([
 ]);
 
 const RULE_FIX_HINTS: Readonly<Record<string, string>> = {
+  "layout/no-clipped-controls":
+    "Allow controls to wrap, apply min-width: 0, or enable overflow-x: auto instead of clipping interactive controls inside overflow-x: hidden/clip containers",
   "layout/no-left-sidebar":
     "Remove the vertical left-rail navigation sidebar and move primary navigation into a compact top bar or command menu",
   "typography/required-font-family":

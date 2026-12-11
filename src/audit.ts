@@ -221,6 +221,11 @@ function evaluateAuditTelemetryInPage(): unknown {
       if (r.left > 24 || r.width < 140 || r.width > 340 || r.height < minSidebarHeight) {
         continue;
       }
+      const isNavElement = nav.tagName === "NAV" || nav.getAttribute("role") === "navigation";
+      const insideMain = Boolean(nav.closest("main"));
+      if (insideMain && r.top > 96 && !isNavElement) {
+        continue;
+      }
       const items = [...nav.querySelectorAll('a, button, [role="link"], [role="menuitem"]')].filter(
         visible,
       );
@@ -457,6 +462,21 @@ export function generateSuggestedRules(
       evidence: toolbarWrap.routes.map((r) => `route:${r} (${toolbarWrap.viewports.join(",")})`),
       fix_hint:
         "Keep primary filters on one row and fold secondary controls into an overflow popover.",
+    });
+  }
+
+  const clippedControls = rollup.findings_by_rule["layout/no-clipped-controls"];
+  if (clippedControls && clippedControls.count >= 2) {
+    suggestions.push({
+      id: "layout/no-clipped-controls",
+      severity: "error",
+      title: "Stop clipping interactive controls inside narrow containers",
+      reason: `Clipped interactive controls were detected ${clippedControls.count} times across ${clippedControls.routes.length} route(s).`,
+      evidence: clippedControls.routes.map(
+        (r) => `route:${r} (${clippedControls.viewports.join(",")})`,
+      ),
+      fix_hint:
+        "Allow filter bars and cards to wrap, apply min-width: 0, or enable overflow-x: auto instead of overflow-x: hidden/clip.",
     });
   }
 

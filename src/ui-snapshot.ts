@@ -476,10 +476,10 @@ export function evaluateDomInPage(cfg: BrowserEvalConfig): unknown {
     }
   }
 
-  // 4d. Sibling interactive control overlap inside header, nav, and toolbar/filter containers
+  // 4d. Sibling interactive control overlap inside header, nav, tablist, and toolbar/filter containers
   const overlapContainers = [
     ...document.querySelectorAll(
-      'header, nav, [role="toolbar"], [class*="toolbar"], [class*="filter"]',
+      'header, nav, [role="toolbar"], [role="tablist"], [class*="toolbar"], [class*="filter"]',
     ),
   ].filter(visible);
   const elemIds = new WeakMap<Element, number>();
@@ -532,7 +532,9 @@ export function evaluateDomInPage(cfg: BrowserEvalConfig): unknown {
 
   for (const container of overlapContainers) {
     const controls = [
-      ...container.querySelectorAll('button, a, select, input, [role="tablist"], [role="group"]'),
+      ...container.querySelectorAll(
+        'button, a, select, input, [role="tab"], [role="tablist"], [role="group"]',
+      ),
     ]
       .filter(visible)
       .map((el) => ({ el, rect: el.getBoundingClientRect() }))
@@ -580,6 +582,115 @@ export function evaluateDomInPage(cfg: BrowserEvalConfig): unknown {
         "layout/no-sibling-overlap",
         `${labelFor(a.el)} overlaps ${labelFor(b.el)} by ${Math.round(p.ox)}x${Math.round(p.oy)}px inside <${containerTag}>`,
       ]);
+    }
+  }
+
+  // 4d-ii. Tightened overlap check (> 20% of smaller element's area) for tab/button/link siblings
+  // inside any tablist or flex container (catches collapsed mobile tab bars where labels stack)
+  for (const container of document.querySelectorAll(
+    '[role="tablist"], div, ul, nav, section, header, aside',
+  )) {
+    if (!visible(container)) continue;
+    const isTablist = container.getAttribute("role") === "tablist";
+    const cDisp = getComputedStyle(container).display;
+    const isFlex = cDisp === "flex" || cDisp === "inline-flex";
+    if (!isTablist && !isFlex) continue;
+
+    const rawItems: Element[] = isTablist
+      ? [...container.querySelectorAll('[role="tab"], button, a')]
+      : [...container.children].flatMap((child) => {
+          if (child.matches('[role="tab"], button, a')) return [child];
+          if (child.tagName === "LI") {
+            return [...child.children].filter((gc) => gc.matches('[role="tab"], button, a'));
+          }
+          return [];
+        });
+
+    const items = rawItems
+      .filter(visible)
+      .map((el) => ({ el, rect: el.getBoundingClientRect() }))
+      .filter((item) => item.rect.width > 0 && item.rect.height > 0);
+    if (items.length < 2) continue;
+
+    for (let i = 0; i < items.length; i += 1) {
+      const a = items[i];
+      if (!a) continue;
+      for (let j = i + 1; j < items.length; j += 1) {
+        const b = items[j];
+        if (!b) continue;
+        if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
+        const ox = Math.min(a.rect.right, b.rect.right) - Math.max(a.rect.left, b.rect.left);
+        const oy = Math.min(a.rect.bottom, b.rect.bottom) - Math.max(a.rect.top, b.rect.top);
+        if (ox <= 0 || oy <= 0) continue;
+        const overlapArea = ox * oy;
+        const minArea = Math.min(a.rect.width * a.rect.height, b.rect.width * b.rect.height);
+        if (minArea <= 0 || overlapArea / minArea <= 0.2) continue;
+
+        const idA = getElemId(a.el);
+        const idB = getElemId(b.el);
+        const pairKey = idA < idB ? `${idA}:${idB}` : `${idB}:${idA}`;
+        if (seenOverlapPairs.has(pairKey)) continue;
+        seenOverlapPairs.add(pairKey);
+        const pct = Math.round((overlapArea / minArea) * 100);
+        const containerTag = container.tagName.toLowerCase();
+        faults.push([
+          "layout/no-sibling-overlap",
+          `${labelFor(a.el)} overlaps ${labelFor(b.el)} by ${Math.round(ox)}x${Math.round(oy)}px (${pct}% area) inside <${containerTag}>`,
+        ]);
+      }
+    }
+  }
+
+  // 4d-iii. Clipped interactive controls & chips inside non-scrollable overflow-x: hidden/clip containers
+  const clippedControlSelector =
+    'button, a, select, input, [role="tab"], span[class*="chip"], span[class*="pill"], span[class*="badge"], span[class*="tag"]';
+  for (const el of document.querySelectorAll(clippedControlSelector)) {
+    if (!visible(el)) continue;
+    if (el.tagName === "SPAN" && el.closest('button, a, [role="tab"]')) continue;
+    const elCs = getComputedStyle(el);
+    if (elCs.position === "fixed") continue;
+    const elRect = el.getBoundingClientRect();
+    if (elRect.width <= 2 || elRect.height <= 2) continue;
+
+    let anc: Element | null = el.parentElement;
+    while (anc) {
+      const ancCs = getComputedStyle(anc);
+      const ox = ancCs.overflowX;
+      if (ox === "auto" || ox === "scroll") {
+        break;
+      }
+      if (ox === "hidden" || ox === "clip") {
+        const ancRect = anc.getBoundingClientRect();
+        if (ancRect.width > 2 && ancRect.height > 2) {
+          const overlapsVertically = elRect.bottom > ancRect.top && elRect.top < ancRect.bottom;
+          if (overlapsVertically) {
+            const borderL = Number.parseFloat(ancCs.borderLeftWidth) || 0;
+            const borderR = Number.parseFloat(ancCs.borderRightWidth) || 0;
+            const innerLeft = ancRect.left + borderL;
+            const innerRight = ancRect.right - borderR;
+            const clippedRight = elRect.right > innerRight + 3;
+            const clippedLeft = elRect.left < innerLeft - 3;
+            if (clippedRight || clippedLeft) {
+              const overflowPx = Math.round(
+                Math.max(elRect.right - innerRight, innerLeft - elRect.left),
+              );
+              const side =
+                clippedRight && clippedLeft ? "left/right" : clippedRight ? "right" : "left";
+              const ancTag = anc.tagName.toLowerCase();
+              const ancCls =
+                typeof anc.className === "string" && anc.className.trim()
+                  ? `.${anc.className.trim().split(/\s+/).slice(0, 2).join(".")}`
+                  : "";
+              faults.push([
+                "layout/no-clipped-controls",
+                `control ${labelFor(el)} clipped by ${overflowPx}px on ${side} inside <${ancTag}${ancCls}> (overflow-x: ${ox})`,
+              ]);
+              break;
+            }
+          }
+        }
+      }
+      anc = anc.parentElement;
     }
   }
 
@@ -670,6 +781,11 @@ export function evaluateDomInPage(cfg: BrowserEvalConfig): unknown {
     for (const nav of navCandidates) {
       const r = nav.getBoundingClientRect();
       if (r.left > 24 || r.width < 140 || r.width > 340 || r.height < minSidebarHeight) {
+        continue;
+      }
+      const isNavElement = nav.tagName === "NAV" || nav.getAttribute("role") === "navigation";
+      const insideMain = Boolean(nav.closest("main"));
+      if (insideMain && r.top > 96 && !isNavElement) {
         continue;
       }
       const items = [...nav.querySelectorAll('a, button, [role="link"], [role="menuitem"]')].filter(

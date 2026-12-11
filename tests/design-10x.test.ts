@@ -3,8 +3,10 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { buildAuditRollup, generateSuggestedRules } from "../src/audit.ts";
 import { launchChromium } from "../src/browser.ts";
 import { parseArgs, parseViewportsFlag } from "../src/cli.ts";
+import { CORE_PROFILES, resolveBudget } from "../src/profiles.ts";
 
 const BIN = resolve(import.meta.dir, "..", "bin", "design");
 
@@ -338,7 +340,101 @@ required_font_families = ["Inter", "Plus Jakarta Sans"]
     expect(cleanRes.code).toBe(0);
     const cleanParsed = JSON.parse(cleanRes.stdout) as { findings: unknown[] };
     expect(cleanParsed.findings).toHaveLength(0);
-  }, 30_000);
+
+    // Master-detail <aside class="mh-card"> inside <main> below top header/tabs must NOT false-positive
+    const masterDetailPage = join(projDir, "master-detail-aside.html");
+    writeFileSync(
+      masterDetailPage,
+      `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: "Inter", system-ui, sans-serif; background: #ffffff; color: #161614; font-size: 14px; }
+  header { height: 56px; padding: 0 20px; display: flex; align-items: center; border-bottom: 1px solid #d4d0c5; }
+  header h1 { margin: 0; font-size: 18px; }
+  .tabs { height: 48px; padding: 0 20px; display: flex; align-items: center; gap: 16px; border-bottom: 1px solid #e5e7eb; }
+  main { padding: 16px 16px 24px; display: flex; gap: 20px; }
+  aside.mh-card { width: 220px; height: 500px; padding: 14px; border: 1px solid #d4d0c5; border-radius: 8px; display: flex; flex-direction: column; gap: 10px; }
+  aside.mh-card button { text-align: left; background: #f8fafc; color: #161614; border: 1px solid #e2e8f0; border-radius: 6px; padding: 8px 10px; }
+  section.detail { flex: 1; }
+</style>
+</head>
+<body>
+  <header><h1>Saved Lists</h1></header>
+  <div class="tabs"><span>All Lists</span><span>Shared</span></div>
+  <main>
+    <aside class="mh-card">
+      <button type="button">VIP Customers</button>
+      <button type="button">At-Risk Accounts</button>
+      <button type="button">Weekend Buyers</button>
+      <button type="button">High Margin</button>
+    </aside>
+    <section class="detail">
+      <h2>VIP Customers</h2>
+      <p>Showing 42 active members.</p>
+    </section>
+  </main>
+</body>
+</html>`,
+      "utf8",
+    );
+
+    const masterDetailRes = await runCli(
+      ["lint", "ui", masterDetailPage, "--viewports", "desktop", "--json", "--strict-public"],
+      projDir,
+    );
+    expect(masterDetailRes.code).toBe(0);
+    const masterDetailParsed = JSON.parse(masterDetailRes.stdout) as {
+      findings: { rule: string }[];
+    };
+    expect(masterDetailParsed.findings.some((f) => f.rule === "layout/no-left-sidebar")).toBe(
+      false,
+    );
+
+    // Real <nav> left rail at top-left (even inside <main>) STILL fails layout/no-left-sidebar
+    const navRailPage = join(projDir, "nav-rail.html");
+    writeFileSync(
+      navRailPage,
+      `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: "Inter", system-ui, sans-serif; background: #ffffff; color: #161614; font-size: 14px; }
+  header { height: 56px; padding: 0 20px; display: flex; align-items: center; border-bottom: 1px solid #d4d0c5; }
+  header h1 { margin: 0; font-size: 18px; }
+  main { padding: 56px 16px 24px; display: flex; gap: 20px; }
+  nav.left-rail { width: 220px; height: 500px; padding: 14px; border-right: 1px solid #d4d0c5; display: flex; flex-direction: column; gap: 10px; }
+  nav.left-rail a { color: #161614; text-decoration: none; padding: 6px 0; }
+</style>
+</head>
+<body>
+  <header><h1>Workspace</h1></header>
+  <main>
+    <nav class="left-rail">
+      <a href="#home">Home</a>
+      <a href="#reports">Reports</a>
+      <a href="#billing">Billing</a>
+      <a href="#team">Team</a>
+    </nav>
+    <section><h2>Overview</h2><p>Active workspace.</p></section>
+  </main>
+</body>
+</html>`,
+      "utf8",
+    );
+
+    const navRailRes = await runCli(
+      ["lint", "ui", navRailPage, "--viewports", "desktop", "--json", "--strict-public"],
+      projDir,
+    );
+    expect(navRailRes.code).toBe(1);
+    const navRailParsed = JSON.parse(navRailRes.stdout) as { findings: { rule: string }[] };
+    expect(navRailParsed.findings.some((f) => f.rule === "layout/no-left-sidebar")).toBe(true);
+  }, 45_000);
 });
 
 describe("3. Multi-page multi-viewport design audit & rule discovery", () => {
@@ -721,4 +817,353 @@ note = "File-backed CSS and JS overlay"
       await browser.close();
     }
   }, 30_000);
+
+  test("design proto executes inject_css and inject_js cleanly on strict-CSP (script-src 'none') HTTP pages", async () => {
+    const cspDir = join(tmpDir, "proto-strict-csp");
+    mkdirSync(cspDir, { recursive: true });
+
+    const server = Bun.serve({
+      port: 0,
+      fetch() {
+        const html = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Strict CSP App</title>
+<style>
+  body { margin: 0; font-family: system-ui, sans-serif; background: #ffffff; color: #161614; }
+  header { height: 56px; padding: 0 20px; display: flex; align-items: center; border-bottom: 1px solid #d4d0c5; }
+  header h1 { margin: 0; font-size: 18px; }
+  main { padding: 20px; }
+  .eyebrow { text-transform: uppercase; letter-spacing: 1.5px; font-size: 11px; }
+</style>
+</head>
+<body>
+  <header><h1 id="csp-title">Production Shell</h1></header>
+  <main>
+    <div id="remove-me" class="eyebrow">CSP GATE CHECK</div>
+    <p id="csp-body">Original state</p>
+  </main>
+</body>
+</html>`;
+        return new Response(html, {
+          headers: {
+            "content-type": "text/html; charset=utf-8",
+            "content-security-policy":
+              "default-src 'self'; script-src 'none'; script-src-elem 'none'; style-src 'unsafe-inline'",
+          },
+        });
+      },
+    });
+
+    try {
+      const manifestPath = join(cspDir, "proto.toml");
+      writeFileSync(
+        manifestPath,
+        `title = "Strict CSP Overlay"
+out_dir = "out"
+board = false
+
+[[frames]]
+id = "csp-overlay"
+name = "Strict CSP Frame"
+url = "http://127.0.0.1:${server.port}/"
+width = 800
+height = 500
+wait_ms = 50
+inject_css = "header { border-bottom: 2px solid #2557d6; }"
+inject_js = "document.getElementById('remove-me')?.remove(); document.getElementById('csp-title').textContent = 'Overlay Applied'; document.getElementById('csp-body').textContent = 'Injected under strict CSP';"
+`,
+        "utf8",
+      );
+
+      const res = await runCli(
+        ["proto", manifestPath, "--lint", "--json", "--strict-public"],
+        cspDir,
+      );
+      expect(res.code).toBe(0);
+      const parsed = JSON.parse(res.stdout) as {
+        frames: { id: string; png: string; findings: { rule: string; message: string }[] }[];
+      };
+      expect(parsed.frames).toHaveLength(1);
+      const frame = parsed.frames[0];
+      expect(frame).toBeDefined();
+      if (frame) {
+        expect(existsSync(frame.png)).toBe(true);
+        // Zero findings proves inject_js removed .eyebrow AND no CSP console error occurred
+        expect(frame.findings).toHaveLength(0);
+      }
+    } finally {
+      server.stop(true);
+    }
+  }, 30_000);
+});
+
+describe("6. Clipped controls & collapsed tab overlap detection", () => {
+  test("layout/no-clipped-controls catches clipped filter controls/chips while passing scrollable/wrapping containers", async () => {
+    const clipDir = join(tmpDir, "clipped-controls");
+    mkdirSync(clipDir, { recursive: true });
+
+    const badClipPage = join(clipDir, "bad-clipped.html");
+    writeFileSync(
+      badClipPage,
+      `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, sans-serif; background: #ffffff; color: #161614; font-size: 14px; }
+  header { height: 56px; padding: 0 20px; display: flex; align-items: center; border-bottom: 1px solid #d4d0c5; }
+  header h1 { margin: 0; font-size: 18px; }
+  main { padding: 16px; }
+  .filter-card { width: 320px; overflow-x: hidden; border: 1px solid #d4d0c5; border-radius: 8px; padding: 10px; display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+  .filter-card select, .filter-card button, .filter-card .rule-chip { flex: 0 0 auto; height: 32px; padding: 4px 12px; font-size: 13px; }
+  .filter-card button { background: #1d4ed8; color: #ffffff; border: 0; border-radius: 6px; }
+  .filter-card .rule-chip { display: inline-flex; align-items: center; background: #f3f4f6; color: #161614; border-radius: 999px; }
+</style>
+</head>
+<body>
+  <header><h1>Promotions</h1></header>
+  <main>
+    <div class="filter-card">
+      <button type="button">All Stores</button>
+      <button type="button">Active Only</button>
+      <select aria-label="Scope"><option>All Scopes</option></select>
+      <button type="button">Custom</button>
+      <span class="rule-chip">VIP Tier</span>
+    </div>
+  </main>
+</body>
+</html>`,
+      "utf8",
+    );
+
+    const badRes = await runCli(
+      [
+        "lint",
+        "ui",
+        badClipPage,
+        "--viewports",
+        "tablet-landscape,mobile",
+        "--json",
+        "--strict-public",
+      ],
+      clipDir,
+    );
+    expect(badRes.code).toBe(1);
+    const badParsed = JSON.parse(badRes.stdout) as {
+      findings: { rule: string; message: string; fix_hint?: string }[];
+    };
+    const clipped = badParsed.findings.filter((f) => f.rule === "layout/no-clipped-controls");
+    expect(clipped.length).toBeGreaterThanOrEqual(4);
+    expect(clipped.some((f) => f.message.includes("[tablet-landscape 1024x768]"))).toBe(true);
+    expect(clipped.some((f) => f.message.includes("[mobile 390x844]"))).toBe(true);
+    expect(clipped.some((f) => f.message.includes('"Custom"'))).toBe(true);
+    expect(clipped.some((f) => f.message.includes('"VIP Tier"'))).toBe(true);
+    expect(clipped[0]?.fix_hint).toBeTruthy();
+    // Page itself has no document-level overflow-x
+    expect(badParsed.findings.some((f) => f.rule === "overflow-x")).toBe(false);
+
+    // Clean page: overflow-x: auto allows horizontal scrolling without clipping traps
+    const cleanClipPage = join(clipDir, "clean-scrollable.html");
+    writeFileSync(
+      cleanClipPage,
+      `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, sans-serif; background: #ffffff; color: #161614; font-size: 14px; }
+  header { height: 56px; padding: 0 20px; display: flex; align-items: center; border-bottom: 1px solid #d4d0c5; }
+  header h1 { margin: 0; font-size: 18px; }
+  main { padding: 16px; }
+  .filter-card { width: 320px; overflow-x: auto; border: 1px solid #d4d0c5; border-radius: 8px; padding: 10px; display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+  .filter-card select, .filter-card button, .filter-card .rule-chip { flex: 0 0 auto; height: 32px; padding: 4px 12px; font-size: 13px; }
+  .filter-card button { background: #1d4ed8; color: #ffffff; border: 0; border-radius: 6px; }
+  .filter-card .rule-chip { display: inline-flex; align-items: center; background: #f3f4f6; color: #161614; border-radius: 999px; }
+</style>
+</head>
+<body>
+  <header><h1>Promotions</h1></header>
+  <main>
+    <div class="filter-card">
+      <button type="button">All Stores</button>
+      <button type="button">Active Only</button>
+      <select aria-label="Scope"><option>All Scopes</option></select>
+      <button type="button">Custom</button>
+      <span class="rule-chip">VIP Tier</span>
+    </div>
+  </main>
+</body>
+</html>`,
+      "utf8",
+    );
+
+    const cleanRes = await runCli(
+      [
+        "lint",
+        "ui",
+        cleanClipPage,
+        "--viewports",
+        "tablet-landscape,mobile",
+        "--json",
+        "--strict-public",
+      ],
+      clipDir,
+    );
+    expect(cleanRes.code).toBe(0);
+    const cleanParsed = JSON.parse(cleanRes.stdout) as { findings: { rule: string }[] };
+    expect(cleanParsed.findings).toHaveLength(0);
+  }, 30_000);
+
+  test("layout/no-sibling-overlap catches overlapping mobile tab bar buttons (> 20% area) and passes clean tabs", async () => {
+    const tabDir = join(tmpDir, "tab-overlap");
+    mkdirSync(tabDir, { recursive: true });
+
+    const badTabPage = join(tabDir, "bad-tabs.html");
+    writeFileSync(
+      badTabPage,
+      `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, sans-serif; background: #ffffff; color: #161614; font-size: 14px; }
+  header { height: 56px; padding: 0 16px; display: flex; align-items: center; border-bottom: 1px solid #d4d0c5; }
+  header h1 { margin: 0; font-size: 18px; }
+  main { padding: 16px; }
+  .tab-bar { display: flex; align-items: center; width: 320px; }
+  .tab-bar button { width: 120px; height: 34px; margin-right: -45px; background: #ffffff; color: #161614; border: 1px solid #d4d0c5; border-radius: 6px; }
+</style>
+</head>
+<body>
+  <header><h1>Loyalty</h1></header>
+  <main>
+    <div class="tab-bar" role="tablist">
+      <button type="button" role="tab">Overview</button>
+      <button type="button" role="tab">Campaigns</button>
+      <button type="button" role="tab">Members</button>
+    </div>
+  </main>
+</body>
+</html>`,
+      "utf8",
+    );
+
+    const badRes = await runCli(
+      ["lint", "ui", badTabPage, "--viewports", "mobile", "--json", "--strict-public"],
+      tabDir,
+    );
+    expect(badRes.code).toBe(1);
+    const badParsed = JSON.parse(badRes.stdout) as {
+      findings: { rule: string; message: string }[];
+    };
+    const overlaps = badParsed.findings.filter((f) => f.rule === "layout/no-sibling-overlap");
+    expect(overlaps.length).toBeGreaterThanOrEqual(1);
+    expect(overlaps.some((f) => f.message.includes('"Overview"'))).toBe(true);
+
+    const cleanTabPage = join(tabDir, "clean-tabs.html");
+    writeFileSync(
+      cleanTabPage,
+      `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, sans-serif; background: #ffffff; color: #161614; font-size: 14px; }
+  header { height: 56px; padding: 0 16px; display: flex; align-items: center; border-bottom: 1px solid #d4d0c5; }
+  header h1 { margin: 0; font-size: 18px; }
+  main { padding: 16px; }
+  .tab-bar { display: flex; align-items: center; gap: 8px; }
+  .tab-bar button { height: 34px; padding: 0 12px; background: #ffffff; color: #161614; border: 1px solid #d4d0c5; border-radius: 6px; }
+</style>
+</head>
+<body>
+  <header><h1>Loyalty</h1></header>
+  <main>
+    <div class="tab-bar" role="tablist">
+      <button type="button" role="tab">Overview</button>
+      <button type="button" role="tab">Campaigns</button>
+      <button type="button" role="tab">Members</button>
+    </div>
+  </main>
+</body>
+</html>`,
+      "utf8",
+    );
+
+    const cleanRes = await runCli(
+      ["lint", "ui", cleanTabPage, "--viewports", "mobile", "--json", "--strict-public"],
+      tabDir,
+    );
+    expect(cleanRes.code).toBe(0);
+    const cleanParsed = JSON.parse(cleanRes.stdout) as { findings: unknown[] };
+    expect(cleanParsed.findings).toHaveLength(0);
+  }, 30_000);
+
+  test("generateSuggestedRules surfaces recurring layout/no-clipped-controls", () => {
+    const emptyTelemetry = {
+      fontFamilies: { Inter: 4 },
+      fontSizesPx: { "14": 4 },
+      borderRadiiPx: { "6": 2 },
+      nonNeutralColors: {},
+      nativeSelectCount: 0,
+      rawButtonCount: 2,
+      headerHeightPx: 56,
+      overflowPx: 0,
+      smallTapTargetCount: 0,
+      sidebarDetected: false,
+    };
+    const rollup = buildAuditRollup([
+      {
+        route: "promotions",
+        url: "http://example.test/promotions",
+        viewport: "tablet-landscape",
+        width: 1024,
+        height: 768,
+        screenshot: "/tmp/p.png",
+        findings: [
+          {
+            severity: "error",
+            rule: "layout/no-clipped-controls",
+            file: "promotions",
+            line: 0,
+            message: '[tablet-landscape 1024x768] control "Custom" clipped by 24px on right',
+          },
+        ],
+        telemetry: emptyTelemetry,
+      },
+      {
+        route: "campaigns",
+        url: "http://example.test/campaigns",
+        viewport: "mobile",
+        width: 390,
+        height: 844,
+        screenshot: "/tmp/c.png",
+        findings: [
+          {
+            severity: "error",
+            rule: "layout/no-clipped-controls",
+            file: "campaigns",
+            line: 0,
+            message: '[mobile 390x844] control "Scope" clipped by 32px on right',
+          },
+        ],
+        telemetry: emptyTelemetry,
+      },
+    ]);
+    const defaultProfile = CORE_PROFILES.get("dev-utility");
+    expect(defaultProfile).toBeDefined();
+    if (!defaultProfile) return;
+    const suggested = generateSuggestedRules(rollup, resolveBudget(defaultProfile));
+    const clippedRule = suggested.find((s) => s.id === "layout/no-clipped-controls");
+    expect(clippedRule).toBeDefined();
+    expect(clippedRule?.severity).toBe("error");
+    expect(clippedRule?.evidence).toContain("route:campaigns (mobile,tablet-landscape)");
+    expect(clippedRule?.evidence).toContain("route:promotions (mobile,tablet-landscape)");
+  });
 });

@@ -500,6 +500,7 @@ export async function runProto(options: {
       const browserCtx = await browser.newContext({
         viewport: { width: frame.width, height: frame.height },
         deviceScaleFactor: 2,
+        bypassCSP: true,
         ...(storageStatePath ? { storageState: storageStatePath } : {}),
       });
       if (initScriptContent) {
@@ -545,7 +546,10 @@ export async function runProto(options: {
       }
       if (frame.inject_js) {
         const jsContent = resolveInlineOrFile(frame.inject_js, manifestDir);
-        await page.addScriptTag({ content: jsContent });
+        await page.evaluate((code: string) => {
+          // biome-ignore lint/security/noGlobalEval: intentional prototype overlay execution on bypassed-CSP page
+          globalThis.eval(code);
+        }, jsContent);
       }
 
       if (frame.wait_ms > 0) {
