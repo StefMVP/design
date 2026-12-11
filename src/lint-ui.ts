@@ -75,7 +75,16 @@ function resolveViewports(
   if (vw !== undefined || vh !== undefined) {
     const width = vw ?? 1440;
     const height = vh ?? 900;
-    const label = width <= 480 ? "mobile" : width <= 900 ? "tablet" : "desktop";
+    const label =
+      width <= 480
+        ? "mobile"
+        : width <= 900
+          ? "tablet"
+          : width <= 1120
+            ? "tablet-landscape"
+            : width <= 1360
+              ? "laptop"
+              : "desktop";
     return [{ label, width, height }];
   }
   return budget.viewports.map((label) => ({ label, ...VIEWPORT_DIMENSIONS[label] }));

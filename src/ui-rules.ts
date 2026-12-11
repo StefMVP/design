@@ -22,10 +22,18 @@ export const VIEWPORT_SCOPED_RULES = new Set([
   "layout/no-sibling-overlap",
   "layout/sibling-button-ratio",
   "layout/logo-min-ink-height",
+  "layout/no-left-sidebar",
   "mobile/header-height-cap",
   "mobile/tap-target-size",
   "mobile/sheet-navbar-slice",
 ]);
+
+const RULE_FIX_HINTS: Readonly<Record<string, string>> = {
+  "layout/no-left-sidebar":
+    "Remove the vertical left-rail navigation sidebar and move primary navigation into a compact top bar or command menu",
+  "typography/required-font-family":
+    "Apply one of the profile's required_font_families to body and heading elements so fallback or marketing fonts do not bleed into product UI",
+};
 
 export const RawContrastSampleSchema = z.object({
   text: z.string(),
@@ -368,12 +376,14 @@ export function collectViewportFindings(options: {
       hasDomHttpError = true;
       if (hasHttpStatusError) continue;
     }
+    const fixHint = RULE_FIX_HINTS[rule];
     pushFinding({
       severity: "error",
       rule,
       file: fileLabel,
       line: 0,
       message,
+      ...(fixHint ? { fix_hint: fixHint } : {}),
     });
   }
 

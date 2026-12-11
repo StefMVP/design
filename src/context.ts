@@ -23,6 +23,8 @@ export interface ContextOutput {
       readonly max_hue_buckets: number;
       readonly max_sibling_button_ratio: number;
       readonly max_copy_words: number;
+      readonly no_left_sidebar?: boolean;
+      readonly required_font_families?: readonly string[];
       readonly flags: readonly string[];
     };
     readonly brand_assets: Readonly<Record<string, string>>;
@@ -108,6 +110,10 @@ export function buildContextOutput(options: {
         max_hue_buckets: budget.maxHueBuckets,
         max_sibling_button_ratio: budget.maxSiblingButtonRatio,
         max_copy_words: budget.maxCopyWords,
+        ...(budget.flags.has("no-left-sidebar") ? { no_left_sidebar: true } : {}),
+        ...(budget.requiredFontFamilies.length > 0
+          ? { required_font_families: budget.requiredFontFamilies }
+          : {}),
         flags: [...budget.flags].sort(),
       },
       brand_assets: brandAssets,
@@ -134,6 +140,13 @@ export function formatContextText(out: ContextOutput): string {
     `budgets: header<=${p.budgets.max_header_height_px}px font<=${p.budgets.max_font_size_px}px min_width>=${p.budgets.min_content_width_px}px hues<=${p.budgets.max_hue_buckets} btn_ratio<=${p.budgets.max_sibling_button_ratio}x`,
     `flags: ${p.budgets.flags.join(", ") || "none"}`,
   ];
+
+  if (p.budgets.no_left_sidebar) {
+    lines.push("no_left_sidebar: true");
+  }
+  if (p.budgets.required_font_families && p.budgets.required_font_families.length > 0) {
+    lines.push(`required_font_families: ${p.budgets.required_font_families.join(", ")}`);
+  }
 
   if (p.grouping.length > 0) {
     lines.push("grouping:");

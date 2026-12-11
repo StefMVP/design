@@ -9,10 +9,17 @@ const FOLIO_BASE_URL = "http://127.0.0.1:7795/reports?r=";
 
 const ToneSchema = z.enum(["neutral", "accent", "good", "bad"]);
 
+const ReportProfileSchema = z.enum(["technical-report", "visual-review", "walkthrough"]);
+export type ReportProfile = z.infer<typeof ReportProfileSchema>;
+
+const AudienceSchema = z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]).optional();
+type AudienceFilter = z.infer<typeof AudienceSchema>;
+
 const CalloutObjectSchema = z.object({
   title: z.string().min(1).optional(),
   text: z.string().min(1),
   tone: ToneSchema.default("accent"),
+  audience: AudienceSchema,
 });
 
 const CalloutSchema = z.union([z.string().min(1), CalloutObjectSchema]);
@@ -21,6 +28,20 @@ const StripItemSchema = z.object({
   label: z.string().min(1),
   value: z.union([z.string().min(1), z.number()]),
   tone: z.enum(["good", "bad"]).optional(),
+});
+
+const TopLevelStripSchema = z.union([
+  z.array(StripItemSchema).min(1),
+  z.object({
+    items: z.array(StripItemSchema).min(1),
+    audience: AudienceSchema,
+  }),
+]);
+
+const CompareMediaSchema = z.object({
+  src: z.string().min(1),
+  alt: z.string().min(1),
+  label: z.string().min(1).optional(),
 });
 
 const BarRowSchema = z.object({
@@ -55,38 +76,45 @@ const InnerBlockSchema = z.discriminatedUnion("kind", [
     title: z.string().min(1).optional(),
     text: z.string().min(1),
     tone: ToneSchema.default("accent"),
+    audience: AudienceSchema,
   }),
   z.object({
     kind: z.literal("strip"),
     items: z.array(StripItemSchema).min(1),
+    audience: AudienceSchema,
   }),
   z.object({
     kind: z.literal("text"),
     heading: z.string().min(1).optional(),
     paragraphs: z.array(z.string().min(1)).min(1),
+    audience: AudienceSchema,
   }),
   z.object({
     kind: z.literal("cards"),
     heading: z.string().min(1).optional(),
     cards: z.array(CardItemSchema).min(1),
+    audience: AudienceSchema,
   }),
   z.object({
     kind: z.literal("bars"),
     heading: z.string().min(1).optional(),
     rows: z.array(BarRowSchema).min(1),
     max: z.number().positive().optional(),
+    audience: AudienceSchema,
   }),
   z.object({
     kind: z.literal("table"),
     heading: z.string().min(1).optional(),
     columns: z.array(TableColumnSchema).min(1),
     rows: z.array(z.array(TableCellSchema)),
+    audience: AudienceSchema,
   }),
   z.object({
     kind: z.literal("list"),
     heading: z.string().min(1).optional(),
     ordered: z.boolean().default(false),
     items: z.array(z.string().min(1)).min(1),
+    audience: AudienceSchema,
   }),
   z.object({
     kind: z.literal("image"),
@@ -96,6 +124,15 @@ const InnerBlockSchema = z.discriminatedUnion("kind", [
     caption: z.string().min(1).optional(),
     width: z.number().int().positive().optional(),
     height: z.number().int().positive().optional(),
+    audience: AudienceSchema,
+  }),
+  z.object({
+    kind: z.literal("compare"),
+    heading: z.string().min(1).optional(),
+    note: z.string().min(1).optional(),
+    before: CompareMediaSchema,
+    after: CompareMediaSchema,
+    audience: AudienceSchema,
   }),
   z.object({
     kind: z.literal("video"),
@@ -105,11 +142,13 @@ const InnerBlockSchema = z.discriminatedUnion("kind", [
     poster: z.string().min(1).optional(),
     width: z.number().int().positive().optional(),
     height: z.number().int().positive().optional(),
+    audience: AudienceSchema,
   }),
   z.object({
     kind: z.literal("code"),
     heading: z.string().min(1).optional(),
     code: z.string(),
+    audience: AudienceSchema,
   }),
 ]);
 
@@ -118,16 +157,18 @@ const DetailsBlockSchema = z.object({
   summary: z.string().min(1),
   open: z.boolean().default(false),
   blocks: z.array(InnerBlockSchema).min(1),
+  audience: AudienceSchema,
 });
 
 const SectionBlockSchema = z.union([InnerBlockSchema, DetailsBlockSchema]);
 
 export const ReportSpecSchema = z.object({
   title: z.string().min(1),
+  profile: ReportProfileSchema.default("technical-report"),
   timestamp: z.string().min(1).optional(),
   verdict: z.string().min(1).optional(),
   callout: CalloutSchema.optional(),
-  strip: z.array(StripItemSchema).min(1).optional(),
+  strip: TopLevelStripSchema.optional(),
   sections: z.array(SectionBlockSchema).default([]),
 });
 
@@ -141,6 +182,8 @@ type CalloutObject = z.infer<typeof CalloutObjectSchema>;
 export interface ReportBuildResult {
   readonly spec: string;
   readonly out: string;
+  readonly profile: ReportProfile;
+  readonly audience: string | null;
   readonly folio_id: string;
   readonly folio_url: string;
   readonly stylesheet_source: "plugin:html-report-kit" | "builtin-fallback";
@@ -224,7 +267,19 @@ const REPORT_BUILD_SUPPLEMENT_CSS = `/* report-build semantic helpers */
 figure.media-block { margin: 0 0 16px; }
 figure.media-block figcaption { margin-top: 6px; font-size: 13px; color: var(--muted); }
 .video-controls { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 13px; color: var(--muted); }
-.video-controls select { font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--rule); border-radius: var(--radius); padding: 4px 8px; min-height: 28px; }`;
+.video-controls select { font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--rule); border-radius: var(--radius); padding: 4px 8px; min-height: 28px; }
+.compare-note { color: var(--muted); font-size: 13px; margin: 0 0 10px; }
+.compare-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin: 0 0 20px; }
+.compare-pane { margin: 0; padding: 12px; background: var(--surface); border: 1px solid var(--rule); border-radius: var(--radius); }
+.compare-label { font-size: 13px; font-weight: 600; color: var(--ink); margin: 0 0 8px; }
+.compare-pane img { display: block; width: 100%; height: auto; }
+@media (max-width: 720px) { .compare-grid { grid-template-columns: 1fr; } }
+.profile-walkthrough { display: flex; flex-direction: column; gap: 28px; }
+.walkthrough-step { padding-top: 20px; border-top: 1px solid var(--rule); }
+.walkthrough-step:first-of-type { padding-top: 0; border-top: 0; }
+.walkthrough-step-num { display: inline-block; margin-bottom: 6px; padding: 2px 8px; font-size: 12px; font-weight: 600; color: var(--ink); background: var(--surface); border: 1px solid var(--rule); border-radius: 999px; }
+.profile-walkthrough .walkthrough-step h2 { margin-top: 4px; }
+.profile-walkthrough figure.media-block img { display: block; width: 100%; }`;
 
 const IMAGE_MIME_BY_EXT: Readonly<Record<string, string>> = {
   ".png": "image/png",
@@ -463,6 +518,17 @@ function renderBars(rows: readonly BarRow[], explicitMax?: number): string {
   return `<div class="bars">${items.join("")}</div>`;
 }
 
+function matchesAudience(
+  blockAudience: AudienceFilter,
+  targetAudience: string | undefined,
+): boolean {
+  if (!targetAudience || !blockAudience) return true;
+  if (typeof blockAudience === "string") {
+    return blockAudience === targetAudience;
+  }
+  return blockAudience.includes(targetAudience);
+}
+
 function renderHeading(heading: string | undefined, level: 2 | 3): string {
   if (!heading) return "";
   return `<h${level}>${escapeHtml(heading)}</h${level}>`;
@@ -537,6 +603,22 @@ function renderInnerBlock(block: InnerBlock, state: RenderState, headingLevel: 2
       const capHtml = block.caption ? `<figcaption>${escapeHtml(block.caption)}</figcaption>` : "";
       return `${renderHeading(block.heading, headingLevel)}<figure class="media-block"><img src="${dataUri}" alt="${escapeHtml(block.alt)}"${wAttr}${hAttr} />${capHtml}</figure>`;
     }
+    case "compare": {
+      const beforeUri = embedImageSource(block.before.src, state.specDir);
+      const afterUri = embedImageSource(block.after.src, state.specDir);
+      state.embeddedImages += 2;
+      const beforeLabel = block.before.label ?? "Before";
+      const afterLabel = block.after.label ?? "After";
+      const noteHtml = block.note ? `<p class="compare-note">${escapeHtml(block.note)}</p>` : "";
+      return [
+        renderHeading(block.heading, headingLevel),
+        noteHtml,
+        `<div class="compare-grid">`,
+        `<figure class="compare-pane"><figcaption class="compare-label">${escapeHtml(beforeLabel)}</figcaption><img src="${beforeUri}" alt="${escapeHtml(block.before.alt)}" /></figure>`,
+        `<figure class="compare-pane"><figcaption class="compare-label">${escapeHtml(afterLabel)}</figcaption><img src="${afterUri}" alt="${escapeHtml(block.after.alt)}" /></figure>`,
+        `</div>`,
+      ].join("\n");
+    }
     case "video": {
       state.videoCount += 1;
       const vidId = `report-video-${state.videoCount}`;
@@ -577,10 +659,19 @@ function renderInnerBlock(block: InnerBlock, state: RenderState, headingLevel: 2
   }
 }
 
-function renderSection(section: SectionBlock, state: RenderState): string {
+function renderSection(
+  section: SectionBlock,
+  state: RenderState,
+  targetAudience: string | undefined,
+): string | null {
+  if (!matchesAudience(section.audience, targetAudience)) {
+    return null;
+  }
   if (section.kind === "details") {
+    const visibleBlocks = section.blocks.filter((b) => matchesAudience(b.audience, targetAudience));
+    if (visibleBlocks.length === 0) return null;
     const openAttr = section.open ? " open" : "";
-    const inner = section.blocks.map((b) => renderInnerBlock(b, state, 3)).join("\n");
+    const inner = visibleBlocks.map((b) => renderInnerBlock(b, state, 3)).join("\n");
     return `<details${openAttr}><summary>${escapeHtml(section.summary)}</summary><div>${inner}</div></details>`;
   }
   return renderInnerBlock(section, state, 2);
@@ -628,8 +719,9 @@ export function renderReportHtml(options: {
   readonly spec: ReportSpec;
   readonly specDir: string;
   readonly css: string;
+  readonly audience?: string;
 }): { readonly html: string; readonly embeddedImages: number } {
-  const { spec, specDir, css } = options;
+  const { spec, specDir, css, audience } = options;
   const state: RenderState = {
     specDir,
     embeddedImages: 0,
@@ -645,14 +737,33 @@ export function renderReportHtml(options: {
   if (spec.callout) {
     const calloutObj: CalloutObject =
       typeof spec.callout === "string" ? { text: spec.callout, tone: "accent" } : spec.callout;
-    bodyParts.push(renderCallout(calloutObj));
+    if (matchesAudience(calloutObj.audience, audience)) {
+      bodyParts.push(renderCallout(calloutObj));
+    }
   }
   if (spec.strip) {
-    bodyParts.push(renderStrip(spec.strip));
+    if (Array.isArray(spec.strip)) {
+      bodyParts.push(renderStrip(spec.strip));
+    } else if (matchesAudience(spec.strip.audience, audience)) {
+      bodyParts.push(renderStrip(spec.strip.items));
+    }
   }
+  const isWalkthrough = spec.profile === "walkthrough";
+  let stepNum = 0;
   for (const section of spec.sections) {
-    bodyParts.push(renderSection(section, state));
+    const rendered = renderSection(section, state, audience);
+    if (rendered === null) continue;
+    if (isWalkthrough) {
+      stepNum += 1;
+      bodyParts.push(
+        `<section class="walkthrough-step"><span class="walkthrough-step-num">Step ${stepNum}</span>\n${rendered}\n</section>`,
+      );
+    } else {
+      bodyParts.push(rendered);
+    }
   }
+
+  const mainClass = isWalkthrough ? "wrap profile-walkthrough" : "wrap";
 
   const scripts =
     state.videoCount > 0 ? `${VIDEO_SPEED_SCRIPT}\n${FOLIO_RESIZE_SCRIPT}` : FOLIO_RESIZE_SCRIPT;
@@ -674,7 +785,7 @@ ${REPORT_BUILD_SUPPLEMENT_CSS}
   <time>${escapeHtml(timestamp)}</time>
   ${verdictHtml}
 </header>
-<main class="wrap">
+<main class="${mainClass}">
 ${bodyParts.join("\n")}
 </main>
 ${scripts}
@@ -689,6 +800,7 @@ export async function buildReport(options: {
   readonly specPath: string;
   readonly outPath: string;
   readonly cwd: string;
+  readonly audience?: string;
   readonly lintMode: "lint" | "skip";
   readonly strictPublic: boolean;
 }): Promise<ReportBuildResult> {
@@ -723,6 +835,7 @@ export async function buildReport(options: {
     spec: parsed.data,
     specDir,
     css: stylesheet.css,
+    audience: options.audience,
   });
 
   mkdirSync(dirname(absOut), { recursive: true });
@@ -735,6 +848,8 @@ export async function buildReport(options: {
     return {
       spec: absSpec,
       out: absOut,
+      profile: parsed.data.profile,
+      audience: options.audience ?? null,
       folio_id: folioId,
       folio_url: folioUrl,
       stylesheet_source: stylesheet.source,
@@ -754,6 +869,8 @@ export async function buildReport(options: {
   return {
     spec: absSpec,
     out: absOut,
+    profile: parsed.data.profile,
+    audience: options.audience ?? null,
     folio_id: folioId,
     folio_url: folioUrl,
     stylesheet_source: stylesheet.source,

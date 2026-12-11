@@ -14,34 +14,42 @@ export interface ViewportSpec {
   readonly height: number;
 }
 
-interface BrowserEvalConfig {
+export interface BrowserEvalConfig {
   readonly viewportKind: "mobile" | "wide";
   readonly maxHeaderH: number;
   readonly maxFontPx: number;
   readonly minContentW: number;
   readonly maxHues: number;
   readonly maxBtnRatio: number;
+  readonly requiredFontFamilies: readonly string[];
   readonly flags: readonly BudgetFlag[];
   readonly slopSrc: string;
   readonly rawIdSrc: string;
 }
 
-function buildBrowserEvalConfig(budget: ResolvedBudget, vp: ViewportSpec): BrowserEvalConfig {
+export function buildBrowserEvalConfig(
+  budget: ResolvedBudget,
+  vp: ViewportSpec,
+): BrowserEvalConfig {
   const viewportKind = vp.width <= 480 ? "mobile" : "wide";
   return {
     viewportKind,
     maxHeaderH: budget.maxHeaderHeightPx,
     maxFontPx: budget.maxFontSizePx,
-    minContentW: viewportKind === "mobile" ? 0 : budget.minContentWidthPx,
+    minContentW:
+      viewportKind === "mobile" || vp.width < budget.minContentWidthPx
+        ? 0
+        : budget.minContentWidthPx,
     maxHues: budget.maxHueBuckets,
     maxBtnRatio: budget.maxSiblingButtonRatio,
+    requiredFontFamilies: [...budget.requiredFontFamilies],
     flags: [...budget.flags],
     slopSrc: CAPTION_SLOP_SOURCE,
     rawIdSrc: RAW_UUID_SOURCE,
   };
 }
 
-function evaluateDomInPage(cfg: BrowserEvalConfig): unknown {
+export function evaluateDomInPage(cfg: BrowserEvalConfig): unknown {
   const slopRe = new RegExp(cfg.slopSrc, "i");
   const rawIdRe = new RegExp(cfg.rawIdSrc, "i");
   const flagSet = new Set<string>(cfg.flags);
@@ -653,6 +661,74 @@ function evaluateDomInPage(cfg: BrowserEvalConfig): unknown {
     }
   }
 
+  // 4f. Structural product taste checks: no-left-sidebar and required-font-family
+  if (flagSet.has("no-left-sidebar") && window.innerWidth >= 768) {
+    const minSidebarHeight = Math.min(window.innerHeight * 0.5, 420);
+    const navCandidates = [...document.querySelectorAll('aside, nav, [role="navigation"]')].filter(
+      visible,
+    );
+    for (const nav of navCandidates) {
+      const r = nav.getBoundingClientRect();
+      if (r.left > 24 || r.width < 140 || r.width > 340 || r.height < minSidebarHeight) {
+        continue;
+      }
+      const items = [...nav.querySelectorAll('a, button, [role="link"], [role="menuitem"]')].filter(
+        visible,
+      );
+      if (items.length < 3) continue;
+      const distinctRows = new Set(
+        items.map((el) => Math.round(el.getBoundingClientRect().top / 16)),
+      );
+      if (distinctRows.size >= 3) {
+        const cls =
+          typeof nav.className === "string" && nav.className.trim()
+            ? `.${nav.className.trim().split(/\s+/).slice(0, 2).join(".")}`
+            : "";
+        faults.push([
+          "layout/no-left-sidebar",
+          `vertical left-rail sidebar <${nav.tagName.toLowerCase()}${cls}> (${Math.round(r.width)}x${Math.round(r.height)}px, ${items.length} nav items) detected; use compact top navigation instead`,
+        ]);
+        break;
+      }
+    }
+  }
+
+  if (cfg.requiredFontFamilies.length > 0) {
+    const allowed = cfg.requiredFontFamilies.map((f) => f.trim().toLowerCase()).filter(Boolean);
+    if (allowed.length > 0) {
+      const targets: Element[] = [];
+      if (document.body && visible(document.body) && bodyText.length > 0) {
+        targets.push(document.body);
+      }
+      for (const h of document.querySelectorAll("h1, h2, h3")) {
+        if (visible(h) && (h.textContent ?? "").trim().length > 0) {
+          targets.push(h);
+        }
+      }
+      const mismatched: string[] = [];
+      const seenMismatch = new Set<string>();
+      for (const el of targets) {
+        const ff = getComputedStyle(el).fontFamily || "";
+        const lower = ff.toLowerCase();
+        const ok = allowed.some((req) => lower.includes(req));
+        if (!ok) {
+          const tag = el.tagName.toLowerCase();
+          const key = `${tag}:${ff}`;
+          if (!seenMismatch.has(key)) {
+            seenMismatch.add(key);
+            mismatched.push(`<${tag}> "${ff.slice(0, 64)}"`);
+          }
+        }
+      }
+      if (mismatched.length > 0) {
+        faults.push([
+          "typography/required-font-family",
+          `font family mismatch on ${mismatched.slice(0, 3).join(", ")} (expected one of: ${cfg.requiredFontFamilies.join(", ")})`,
+        ]);
+      }
+    }
+  }
+
   // 5. Report min content width & structural visual requirement
   const mains = [
     ...document.querySelectorAll("main, .wrap, .container, article, body > div"),
@@ -874,7 +950,11 @@ export async function runDomLint(options: {
             ? "mobile"
             : options.viewportWidth <= 900
               ? "tablet"
-              : "desktop",
+              : options.viewportWidth <= 1120
+                ? "tablet-landscape"
+                : options.viewportWidth <= 1360
+                  ? "laptop"
+                  : "desktop",
         width: options.viewportWidth,
         height: options.viewportHeight,
       },

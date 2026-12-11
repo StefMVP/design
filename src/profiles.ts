@@ -4,6 +4,8 @@ export const VIEWPORT_DIMENSIONS: Readonly<
   Record<ViewportPreset, { readonly width: number; readonly height: number }>
 > = {
   desktop: { width: 1440, height: 900 },
+  laptop: { width: 1280, height: 800 },
+  "tablet-landscape": { width: 1024, height: 768 },
   tablet: { width: 768, height: 1024 },
   mobile: { width: 390, height: 844 },
 };
@@ -14,7 +16,8 @@ export type BudgetFlag =
   | "no-decorative-header-photo"
   | "no-caption-slop"
   | "require-structural-visual"
-  | "no-eyebrows";
+  | "no-eyebrows"
+  | "no-left-sidebar";
 
 export interface ResolvedBudget {
   readonly viewports: readonly ViewportPreset[];
@@ -24,6 +27,7 @@ export interface ResolvedBudget {
   readonly maxHueBuckets: number;
   readonly maxSiblingButtonRatio: number;
   readonly maxCopyWords: number;
+  readonly requiredFontFamilies: readonly string[];
   readonly flags: ReadonlySet<BudgetFlag>;
 }
 
@@ -212,6 +216,7 @@ export function resolveBudget(profile: TasteProfile): ResolvedBudget {
     flags.add("require-structural-visual");
   }
   if (readBoolBudget(b, "no_eyebrows", true)) flags.add("no-eyebrows");
+  if (readBoolBudget(b, "no_left_sidebar", false)) flags.add("no-left-sidebar");
 
   const defaultMaxHeader =
     profile.mode === "editorial" ? 999 : profile.mode === "domain-media" ? 120 : 88;
@@ -236,6 +241,7 @@ export function resolveBudget(profile: TasteProfile): ResolvedBudget {
     maxHueBuckets: b.max_hue_buckets ?? defaultMaxHues,
     maxSiblingButtonRatio: b.max_sibling_button_ratio ?? defaultMaxBtnRatio,
     maxCopyWords: b.max_copy_words ?? 25,
+    requiredFontFamilies: b.required_font_families ?? [],
     flags,
   };
 }

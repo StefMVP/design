@@ -83,7 +83,15 @@ export const TasteProfileAntiPatternsSchema = z.object({
   ban: z.array(z.string()).default([]),
 });
 
-export const ViewportPresetSchema = z.enum(["desktop", "tablet", "mobile"]);
+export const VIEWPORT_PRESETS = [
+  "desktop",
+  "laptop",
+  "tablet-landscape",
+  "tablet",
+  "mobile",
+] as const;
+
+export const ViewportPresetSchema = z.enum(VIEWPORT_PRESETS);
 export type ViewportPreset = z.infer<typeof ViewportPresetSchema>;
 
 export const TasteProfileBudgetsSchema = z
@@ -97,6 +105,8 @@ export const TasteProfileBudgetsSchema = z
     max_hue_buckets: z.number().int().positive().optional(),
     max_sibling_button_ratio: z.number().positive().optional(),
     max_copy_words: z.number().int().positive().optional(),
+    no_left_sidebar: z.boolean().optional(),
+    required_font_families: z.array(z.string().min(1)).optional(),
   })
   .catchall(z.union([z.boolean(), z.number(), z.string(), z.array(z.string())]));
 
@@ -225,3 +235,54 @@ export const MediaManifestSchema = z.object({
   shots: z.array(MediaShotSchema).min(1),
 });
 export type MediaManifest = z.infer<typeof MediaManifestSchema>;
+
+export const AuditRouteSchema = z.object({
+  name: z.string().min(1),
+  url: z.string().min(1),
+  wait_selector: z.string().min(1).optional(),
+});
+export type AuditRoute = z.infer<typeof AuditRouteSchema>;
+
+export const AuditManifestSchema = z.object({
+  out_dir: z.string().min(1).default("audit-out"),
+  profile: z.string().min(1).optional(),
+  viewports: z
+    .array(ViewportPresetSchema)
+    .min(1)
+    .default(["desktop", "laptop", "tablet-landscape", "tablet", "mobile"]),
+  storage_state: z.string().min(1).optional(),
+  init_script: z.string().min(1).optional(),
+  wait_ms: z.number().int().nonnegative().default(400),
+  routes: z.array(AuditRouteSchema).min(1),
+});
+export type AuditManifest = z.infer<typeof AuditManifestSchema>;
+
+export const ProtoFrameSchema = z.object({
+  id: z
+    .string()
+    .min(1)
+    .regex(
+      /^[a-zA-Z0-9_-]+$/,
+      "Frame id must contain only letters, digits, hyphens, or underscores",
+    ),
+  name: z.string().min(1),
+  url: z.string().min(1),
+  width: z.number().int().positive().default(1440),
+  height: z.number().int().positive().default(900),
+  wait_ms: z.number().int().nonnegative().default(300),
+  wait_selector: z.string().min(1).optional(),
+  inject_css: z.string().min(1).optional(),
+  inject_js: z.string().min(1).optional(),
+  note: z.string().min(1).optional(),
+});
+export type ProtoFrame = z.infer<typeof ProtoFrameSchema>;
+
+export const ProtoManifestSchema = z.object({
+  title: z.string().min(1),
+  out_dir: z.string().min(1).default("proto-out"),
+  storage_state: z.string().min(1).optional(),
+  init_script: z.string().min(1).optional(),
+  board: z.boolean().default(true),
+  frames: z.array(ProtoFrameSchema).min(1),
+});
+export type ProtoManifest = z.infer<typeof ProtoManifestSchema>;

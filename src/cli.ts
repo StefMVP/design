@@ -1,5 +1,5 @@
 import type { ContextTarget } from "./context.ts";
-import type { Finding, ViewportPreset } from "./schemas.ts";
+import { type Finding, VIEWPORT_PRESETS, type ViewportPreset } from "./schemas.ts";
 
 type CliCommand =
   | {
@@ -29,7 +29,29 @@ type CliCommand =
       readonly kind: "report-build";
       readonly spec: string;
       readonly out: string;
+      readonly audience?: string;
       readonly lintMode: "lint" | "skip";
+      readonly json: boolean;
+      readonly strictPublic: boolean;
+    }
+  | {
+      readonly kind: "audit";
+      readonly manifest: string;
+      readonly outDir?: string;
+      readonly viewports?: readonly ViewportPreset[];
+      readonly storageState?: string;
+      readonly profile?: string;
+      readonly failOnError: boolean;
+      readonly json: boolean;
+      readonly strictPublic: boolean;
+    }
+  | {
+      readonly kind: "proto";
+      readonly manifest: string;
+      readonly outDir?: string;
+      readonly storageState?: string;
+      readonly lint: boolean;
+      readonly boardOverride?: boolean;
       readonly json: boolean;
       readonly strictPublic: boolean;
     }
@@ -56,10 +78,12 @@ type CliCommand =
 const HELP_TEXT = `design - check UI, READMEs and HTML reports against your taste in a real browser
 
 Usage:
-  design lint ui <url-or-file> [--profile NAME] [--viewports desktop,tablet,mobile] [--storage-state FILE] [--vw W] [--vh H] [--json] [--strict-public]
+  design lint ui <url-or-file> [--profile NAME] [--viewports desktop,laptop,tablet-landscape,tablet,mobile|all] [--storage-state FILE] [--vw W] [--vh H] [--json] [--strict-public]
   design lint readme <path-or-repo> [more-paths...] [--json] [--strict-public]
   design lint report <file> [--json] [--strict-public]
-  design report build <spec.json> --out <dest.html> [--no-lint] [--json] [--strict-public]
+  design report build <spec.json> --out <dest.html> [--audience NAME] [--no-lint] [--json] [--strict-public]
+  design audit <manifest.toml> [--viewports ...] [--out <dir>] [--storage-state FILE] [--profile NAME] [--fail-on-error] [--json] [--strict-public]
+  design proto <manifest.toml> [--out <dir>] [--storage-state FILE] [--lint] [--board|--no-board] [--json] [--strict-public]
   design context [--profile NAME] [--target ui|readme|report] [--strict-public] [--json]
   design media <manifest.toml> [--json]
   design extract <url-or-img> --out <dir> [--json]
@@ -88,20 +112,32 @@ function parseTargetFlag(raw: string): ContextTarget {
   throw new Error(`Invalid --target '${raw}'. Expected ui, readme, or report.`);
 }
 
-function parseViewportsFlag(raw: string): ViewportPreset[] {
+function isViewportPreset(value: string): value is ViewportPreset {
+  return (VIEWPORT_PRESETS as readonly string[]).includes(value);
+}
+
+export function parseViewportsFlag(raw: string): ViewportPreset[] {
   const parts = raw
     .split(",")
     .map((s) => s.trim().toLowerCase())
     .filter(Boolean);
   if (parts.length === 0) {
-    throw new Error("Empty --viewports list. Expected desktop, tablet, and/or mobile.");
+    throw new Error(
+      "Empty --viewports list. Expected desktop, laptop, tablet-landscape, tablet, mobile, or all.",
+    );
   }
   const out: ViewportPreset[] = [];
   for (const p of parts) {
-    if (p === "desktop" || p === "tablet" || p === "mobile") {
+    if (p === "all") {
+      for (const preset of VIEWPORT_PRESETS) {
+        if (!out.includes(preset)) out.push(preset);
+      }
+    } else if (isViewportPreset(p)) {
       if (!out.includes(p)) out.push(p);
     } else {
-      throw new Error(`Invalid viewport '${p}'. Expected desktop, tablet, or mobile.`);
+      throw new Error(
+        `Invalid viewport '${p}'. Expected desktop, laptop, tablet-landscape, tablet, mobile, or all.`,
+      );
     }
   }
   return out;
@@ -215,6 +251,7 @@ export function parseArgs(argv: readonly string[]): CliCommand {
     if (sub === "build") {
       let spec = "";
       let out = "";
+      let audience: string | undefined;
       let lintMode: "lint" | "skip" = "lint";
       let json = false;
       let strictPublic = false;
@@ -223,6 +260,9 @@ export function parseArgs(argv: readonly string[]): CliCommand {
         const a = rest[i] ?? "";
         if (a === "--out") {
           out = parseFlagValue(rest, i, a);
+          i += 1;
+        } else if (a === "--audience") {
+          audience = parseFlagValue(rest, i, a);
           i += 1;
         } else if (a === "--no-lint") {
           lintMode = "skip";
@@ -240,13 +280,123 @@ export function parseArgs(argv: readonly string[]): CliCommand {
       }
       if (!spec || !out) {
         throw new Error(
-          "Usage: design report build <spec.json> --out <dest.html> [--no-lint] [--json] [--strict-public]",
+          "Usage: design report build <spec.json> --out <dest.html> [--audience NAME] [--no-lint] [--json] [--strict-public]",
         );
       }
-      return { kind: "report-build", spec, out, lintMode, json, strictPublic };
+      return { kind: "report-build", spec, out, audience, lintMode, json, strictPublic };
     }
 
     throw new Error(`Unknown report subcommand '${sub ?? ""}'. Expected build.`);
+  }
+
+  if (cmd === "audit") {
+    const allRest = sub ? [sub, ...rest] : [];
+    let manifest = "";
+    let outDir: string | undefined;
+    let viewports: ViewportPreset[] | undefined;
+    let storageState: string | undefined;
+    let profile: string | undefined;
+    let failOnError = false;
+    let json = false;
+    let strictPublic = false;
+
+    for (let i = 0; i < allRest.length; i += 1) {
+      const a = allRest[i] ?? "";
+      if (a === "--out") {
+        outDir = parseFlagValue(allRest, i, a);
+        i += 1;
+      } else if (a === "--viewports") {
+        viewports = parseViewportsFlag(parseFlagValue(allRest, i, a));
+        i += 1;
+      } else if (a === "--storage-state") {
+        storageState = parseFlagValue(allRest, i, a);
+        i += 1;
+      } else if (a === "--profile") {
+        profile = parseFlagValue(allRest, i, a);
+        i += 1;
+      } else if (a === "--fail-on-error") {
+        failOnError = true;
+      } else if (a === "--json") {
+        json = true;
+      } else if (a === "--strict-public") {
+        strictPublic = true;
+      } else if (a.startsWith("--")) {
+        throw new Error(`Unknown option: ${a}`);
+      } else if (!manifest) {
+        manifest = a;
+      } else {
+        throw new Error(`Unexpected positional argument: ${a}`);
+      }
+    }
+    if (!manifest) {
+      throw new Error(
+        "Usage: design audit <manifest.toml> [--viewports ...] [--out <dir>] [--storage-state FILE] [--profile NAME] [--fail-on-error] [--json] [--strict-public]",
+      );
+    }
+    return {
+      kind: "audit",
+      manifest,
+      outDir,
+      viewports,
+      storageState,
+      profile,
+      failOnError,
+      json,
+      strictPublic,
+    };
+  }
+
+  if (cmd === "proto") {
+    const allRest = sub ? [sub, ...rest] : [];
+    let manifest = "";
+    let outDir: string | undefined;
+    let storageState: string | undefined;
+    let lint = false;
+    let boardOverride: boolean | undefined;
+    let json = false;
+    let strictPublic = false;
+
+    for (let i = 0; i < allRest.length; i += 1) {
+      const a = allRest[i] ?? "";
+      if (a === "--out") {
+        outDir = parseFlagValue(allRest, i, a);
+        i += 1;
+      } else if (a === "--storage-state") {
+        storageState = parseFlagValue(allRest, i, a);
+        i += 1;
+      } else if (a === "--lint") {
+        lint = true;
+      } else if (a === "--board") {
+        boardOverride = true;
+      } else if (a === "--no-board") {
+        boardOverride = false;
+      } else if (a === "--json") {
+        json = true;
+      } else if (a === "--strict-public") {
+        strictPublic = true;
+      } else if (a.startsWith("--")) {
+        throw new Error(`Unknown option: ${a}`);
+      } else if (!manifest) {
+        manifest = a;
+      } else {
+        throw new Error(`Unexpected positional argument: ${a}`);
+      }
+    }
+    if (!manifest) {
+      throw new Error(
+        "Usage: design proto <manifest.toml> [--out <dir>] [--storage-state FILE] [--lint] [--board|--no-board] [--json] [--strict-public]",
+      );
+    }
+    return {
+      kind: "proto",
+      manifest,
+      outDir,
+      storageState,
+      lint,
+      boardOverride,
+      json,
+      strictPublic,
+    };
   }
 
   if (cmd === "context") {
@@ -422,6 +572,7 @@ async function main(): Promise<void> {
           specPath: command.spec,
           outPath: command.out,
           cwd,
+          audience: command.audience,
           lintMode: command.lintMode,
           strictPublic: command.strictPublic,
         });
@@ -429,7 +580,7 @@ async function main(): Promise<void> {
           process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
         } else {
           process.stdout.write(
-            `Built ${res.out} (stylesheet=${res.stylesheet_source}, images=${res.embedded_images})\n`,
+            `Built ${res.out} (profile=${res.profile}, stylesheet=${res.stylesheet_source}, images=${res.embedded_images})\n`,
           );
           process.stdout.write(`Folio: ${res.folio_url}\n`);
           if (res.lint_ran) {
@@ -437,6 +588,50 @@ async function main(): Promise<void> {
           }
         }
         process.exit(res.lint_ran && hasErrors(res.findings) ? 1 : 0);
+        break;
+      }
+      case "audit": {
+        const { formatAuditText, runAudit } = await import("./audit.ts");
+        const res = await runAudit({
+          manifestPath: command.manifest,
+          cwd,
+          outDir: command.outDir,
+          viewports: command.viewports,
+          storageState: command.storageState,
+          profile: command.profile,
+          strictPublic: command.strictPublic,
+        });
+        if (command.json) {
+          process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+        } else {
+          process.stdout.write(formatAuditText(res));
+        }
+        process.exit(command.failOnError && res.rollup.error_count > 0 ? 1 : 0);
+        break;
+      }
+      case "proto": {
+        const { runProto } = await import("./proto.ts");
+        const res = await runProto({
+          manifestPath: command.manifest,
+          cwd,
+          outDir: command.outDir,
+          storageState: command.storageState,
+          lint: command.lint,
+          boardOverride: command.boardOverride,
+          strictPublic: command.strictPublic,
+        });
+        if (command.json) {
+          process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+        } else {
+          process.stdout.write(
+            `Captured ${res.frames.length} frame(s) in ${res.out_dir}${res.board_html ? ` (board=${res.board_html})` : ""}\n`,
+          );
+          for (const f of res.frames) {
+            process.stdout.write(`  - ${f.id} (${f.width}x${f.height}): ${f.png}\n`);
+          }
+        }
+        const lintFailed = res.lint_ran && res.frames.some((f) => hasErrors(f.findings));
+        process.exit(lintFailed ? 1 : 0);
         break;
       }
       case "context": {
