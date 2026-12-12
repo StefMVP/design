@@ -7,6 +7,7 @@ import { buildAuditRollup, generateSuggestedRules } from "../src/audit.ts";
 import { launchChromium } from "../src/browser.ts";
 import { parseArgs, parseViewportsFlag } from "../src/cli.ts";
 import { CORE_PROFILES, resolveBudget } from "../src/profiles.ts";
+import { renderProtoBoardHtml } from "../src/proto.ts";
 
 const BIN = resolve(import.meta.dir, "..", "bin", "design");
 
@@ -1166,4 +1167,135 @@ describe("6. Clipped controls & collapsed tab overlap detection", () => {
     expect(clippedRule?.evidence).toContain("route:campaigns (mobile,tablet-landscape)");
     expect(clippedRule?.evidence).toContain("route:promotions (mobile,tablet-landscape)");
   });
+
+  test("proto board labels and notes never overlap or exceed frame width when zoomed out", async () => {
+    const tinyPng =
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    const html = renderProtoBoardHtml({
+      title: "Mixed Viewport Board",
+      frames: [
+        {
+          id: "desktop-a",
+          name: "Live Production Overview (Demo Mode) + Injected Loyalty Rail",
+          width: 1440,
+          height: 900,
+          note: "Long caption describing live production strict-CSP DOM overlay in Demo Presentation mode.",
+          dataUri: tinyPng,
+        },
+        {
+          id: "desktop-b",
+          name: "/dev/proto/loyalty-hub · Desktop (1440x900)",
+          width: 1440,
+          height: 900,
+          note: "Real React prototype inside live PlatformNav shell — 0 lint findings across 5 viewports.",
+          dataUri: tinyPng,
+        },
+        {
+          id: "tablet-a",
+          name: "/dev/proto/loyalty-hub · Tablet (768x1024)",
+          width: 768,
+          height: 1024,
+          note: "Single-row 57px tablet header with 44x44 slide-over menu trigger.",
+          dataUri: tinyPng,
+        },
+        {
+          id: "mobile-a",
+          name: "/dev/proto/loyalty-hub · Mobile (390x844)",
+          width: 390,
+          height: 844,
+          note: "Compact mobile header with responsive filter strip and horizontally scrollable table.",
+          dataUri: tinyPng,
+        },
+      ],
+    });
+    const boardPath = join(tmpDir, "zoom-overlap-board.html");
+    writeFileSync(boardPath, html, "utf8");
+
+    const browser = await launchChromium();
+    try {
+      const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+      await page.goto(pathToFileURL(boardPath).href, { waitUntil: "load" });
+      await page.waitForTimeout(150);
+
+      const check = await page.evaluate(() => {
+        const items = [...document.querySelectorAll(".pb-item")];
+        const boxes: { id: string; kind: string; l: number; t: number; r: number; b: number }[] =
+          [];
+        const overflows: string[] = [];
+        for (const it of items) {
+          const id = it.getAttribute("data-id") ?? "";
+          const frame = it.querySelector(".pb-frame")?.getBoundingClientRect();
+          const head = it.querySelector(".pb-item-head")?.getBoundingClientRect();
+          const noteEl = it.querySelector(".pb-note");
+          const noteStyle = noteEl ? getComputedStyle(noteEl) : null;
+          const note =
+            noteEl && noteStyle && noteStyle.display !== "none"
+              ? noteEl.getBoundingClientRect()
+              : null;
+          if (frame) {
+            boxes.push({
+              id,
+              kind: "frame",
+              l: frame.left,
+              t: frame.top,
+              r: frame.right,
+              b: frame.bottom,
+            });
+          }
+          if (head && frame) {
+            boxes.push({
+              id,
+              kind: "head",
+              l: head.left,
+              t: head.top,
+              r: head.right,
+              b: head.bottom,
+            });
+            if (head.right > frame.right + 2) {
+              overflows.push(`${id}:head(${Math.round(head.width)}>${Math.round(frame.width)})`);
+            }
+          }
+          if (note && frame) {
+            boxes.push({
+              id,
+              kind: "note",
+              l: note.left,
+              t: note.top,
+              r: note.right,
+              b: note.bottom,
+            });
+            if (note.right > frame.right + 2) {
+              overflows.push(`${id}:note(${Math.round(note.width)}>${Math.round(frame.width)})`);
+            }
+          }
+        }
+        const overlaps: string[] = [];
+        for (let i = 0; i < boxes.length; i += 1) {
+          for (let j = i + 1; j < boxes.length; j += 1) {
+            const a = boxes[i];
+            const b = boxes[j];
+            if (!a || !b || a.id === b.id) continue;
+            const ix = Math.max(0, Math.min(a.r, b.r) - Math.max(a.l, b.l));
+            const iy = Math.max(0, Math.min(a.b, b.b) - Math.max(a.t, b.t));
+            if (ix > 1 && iy > 1) {
+              overlaps.push(
+                `${a.id}:${a.kind} x ${b.id}:${b.kind} (${Math.round(ix)}x${Math.round(iy)})`,
+              );
+            }
+          }
+        }
+        return {
+          overflows,
+          overlaps,
+          compact: document.querySelector(".pb-world")?.getAttribute("data-compact"),
+        };
+      });
+
+      expect(check.compact).toBe("true");
+      expect(check.overflows).toEqual([]);
+      expect(check.overlaps).toEqual([]);
+    } finally {
+      await browser.close();
+    }
+  }, 30_000);
 });

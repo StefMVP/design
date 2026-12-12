@@ -106,12 +106,20 @@ body { background: var(--canvas); color: var(--ink); font: 13px/1.4 var(--font);
   background: var(--panel); border-bottom: 1px solid var(--line);
   backdrop-filter: blur(8px);
 }
-.pb-title { font-size: 14px; font-weight: 600; white-space: nowrap; margin: 0; }
-.pb-jump { display: flex; align-items: center; gap: 6px; overflow-x: auto; min-width: 0; flex: 1; }
+.pb-title {
+  font-size: 14px; font-weight: 600; white-space: nowrap; margin: 0;
+  max-width: 340px; overflow: hidden; text-overflow: ellipsis; flex: none;
+}
+.pb-jump {
+  display: flex; align-items: center; gap: 6px; overflow-x: auto; min-width: 0; flex: 1;
+  scrollbar-width: none;
+}
+.pb-jump::-webkit-scrollbar { display: none; }
 .pb-jump button {
   border: 1px solid var(--line); background: #fff; color: var(--ink);
   font: inherit; font-size: 12px; padding: 4px 10px; border-radius: 6px;
-  cursor: pointer; white-space: nowrap;
+  cursor: pointer; white-space: nowrap; max-width: 240px; overflow: hidden; text-overflow: ellipsis;
+  flex: none;
 }
 .pb-jump button:hover { border-color: var(--accent); color: var(--accent); }
 .pb-viewport {
@@ -119,25 +127,44 @@ body { background: var(--canvas); color: var(--ink); font: 13px/1.4 var(--font);
   touch-action: none; outline: none;
 }
 .pb-viewport.panning { cursor: grabbing; }
-.pb-world { position: absolute; left: 0; top: 0; transform-origin: 0 0; --inv: 1; }
+.pb-world { position: absolute; left: 0; top: 0; transform-origin: 0 0; --inv: 1; --z: 1; }
 .pb-item { position: absolute; left: 0; top: 0; }
 .pb-item-head {
   position: absolute; left: 0; bottom: 100%; transform-origin: 0 100%;
   transform: scale(var(--inv)); display: flex; align-items: baseline; gap: 8px;
-  height: 28px; white-space: nowrap; color: var(--muted); font-size: 12px;
+  width: calc(var(--fw, 320) * var(--z, 1) * 1px); max-width: calc(var(--fw, 320) * var(--z, 1) * 1px);
+  height: 26px; padding-bottom: 4px; overflow: hidden; white-space: nowrap;
+  color: var(--muted); font-size: 12px;
 }
-.pb-item-name { color: var(--ink); font-weight: 600; }
-.pb-item-solo { color: var(--accent); text-decoration: none; }
+.pb-item-name {
+  color: var(--ink); font-weight: 600; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.pb-item-dim { flex: none; font-size: 11px; }
+.pb-item-solo { color: var(--accent); text-decoration: none; flex: none; margin-left: auto; }
 .pb-item-solo:hover { text-decoration: underline; }
+.pb-item[data-narrow="true"] .pb-item-dim { display: none; }
 .pb-frame {
   background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08), 0 0 0 1px var(--line);
   border-radius: 4px; overflow: hidden;
 }
 .pb-frame img { display: block; pointer-events: none; user-select: none; }
 .pb-note {
-  margin-top: 8px; max-width: 100%; color: var(--muted); font-size: 12px;
+  position: absolute; left: 0; top: 100%; margin-top: 6px;
+  width: calc(var(--fw, 320) * var(--z, 1) * 1px); max-width: calc(var(--fw, 320) * var(--z, 1) * 1px);
+  color: var(--muted); font-size: 12px; line-height: 1.35;
   transform-origin: 0 0; transform: scale(var(--inv));
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
 }
+.pb-world[data-compact="true"] .pb-note { display: none; }
+.pb-status {
+  position: fixed; left: 14px; bottom: 14px; z-index: 10;
+  max-width: min(560px, calc(100vw - 260px)); padding: 6px 12px; border-radius: 8px;
+  background: var(--panel); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08), 0 0 0 1px var(--line);
+  color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.pb-status b { color: var(--ink); font-weight: 600; margin-right: 6px; }
+.pb-status:empty { display: none; }
 .pb-controls {
   position: fixed; right: 14px; bottom: 14px; z-index: 10;
   display: flex; gap: 2px; padding: 3px; border-radius: 8px;
@@ -160,8 +187,8 @@ body { background: var(--canvas); color: var(--ink); font: 13px/1.4 var(--font);
   "use strict";
   var MIN_Z = 0.05;
   var MAX_Z = 4;
-  var GAP_X = 72;
-  var GAP_Y = 96;
+  var GAP_X = 96;
+  var GAP_Y = 200;
   var ROW_MAX = 3200;
   var raw = document.getElementById("proto-data");
   var frames = raw ? JSON.parse(raw.textContent || "[]") : [];
@@ -246,14 +273,17 @@ body { background: var(--canvas); color: var(--ink); font: 13px/1.4 var(--font);
       var sec = document.createElement("section");
       sec.className = "pb-item";
       sec.setAttribute("data-id", it.id);
+      sec.style.setProperty("--fw", String(it.width));
       sec.style.transform = "translate(" + it.x + "px," + it.y + "px)";
 
       var head = document.createElement("div");
       head.className = "pb-item-head";
+      head.title = it.name + " (" + it.width + "x" + it.height + ")";
       var nm = document.createElement("span");
       nm.className = "pb-item-name";
       nm.textContent = it.name;
       var dim = document.createElement("span");
+      dim.className = "pb-item-dim";
       dim.textContent = it.width + "x" + it.height;
       var soloLink = document.createElement("a");
       soloLink.className = "pb-item-solo";
@@ -284,9 +314,24 @@ body { background: var(--canvas); color: var(--ink); font: 13px/1.4 var(--font);
         sec.appendChild(noteEl);
       }
 
+      sec.addEventListener("pointerenter", function () {
+        if (it.note) {
+          statusBar.textContent = "";
+          var b = document.createElement("b");
+          b.textContent = it.name;
+          statusBar.appendChild(b);
+          statusBar.appendChild(document.createTextNode(it.note));
+        }
+      });
+
       world.appendChild(sec);
+      it.el = sec;
     })(placed[j]);
   }
+
+  var statusBar = document.createElement("div");
+  statusBar.className = "pb-status";
+  document.body.appendChild(statusBar);
 
   var cam = { x: 40, y: 56, z: 1 };
   var controls = document.createElement("div");
@@ -312,8 +357,16 @@ body { background: var(--canvas); color: var(--ink); font: 13px/1.4 var(--font);
   document.body.appendChild(controls);
 
   function renderCam() {
+    var inv = Math.max(1, 1 / cam.z);
     world.style.transform = "translate(" + cam.x + "px," + cam.y + "px) scale(" + cam.z + ")";
-    world.style.setProperty("--inv", String(Math.max(1, 1 / cam.z)));
+    world.style.setProperty("--inv", String(inv));
+    world.style.setProperty("--z", String(Math.min(1, cam.z)));
+    world.setAttribute("data-compact", cam.z < 0.6 ? "true" : "false");
+    for (var m = 0; m < placed.length; m += 1) {
+      if (placed[m].el) {
+        placed[m].el.setAttribute("data-narrow", placed[m].width * cam.z < 240 ? "true" : "false");
+      }
+    }
     pctBtn.textContent = Math.round(cam.z * 100) + "%";
   }
 
