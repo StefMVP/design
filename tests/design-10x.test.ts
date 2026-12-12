@@ -1947,4 +1947,49 @@ url = "app.html"
     // Required missing click emitted audit/action-failed without crashing the audit run
     expect(missingRun?.findings.some((f) => f.rule === "audit/action-failed")).toBe(true);
   }, 45_000);
+
+  test("calibrates combobox + save sibling ratio and gradient-button contrast without false positives", async () => {
+    const calDir = join(tmpDir, "cal-v3");
+    mkdirSync(calDir, { recursive: true });
+    const pagePath = join(calDir, "combobox-and-gradient.html");
+    writeFileSync(
+      pagePath,
+      `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, sans-serif; background: #f4f5f7; color: #1f2430; font-size: 14px; }
+  main { padding: 24px; display: flex; flex-direction: column; gap: 16px; }
+  .row { display: flex; align-items: center; gap: 12px; }
+  button[role="combobox"] { width: 420px; height: 38px; background: #ffffff; color: #1f2430; border: 1px solid #c6ccda; border-radius: 6px; text-align: left; padding: 0 12px; }
+  .save-btn { width: 64px; height: 38px; background: #2c3548; color: #ffffff; border: 0; border-radius: 6px; }
+  .grad-btn { width: 120px; height: 38px; background-image: linear-gradient(135deg, #1d4ed8, #1e293b); background-color: transparent; color: #ffffff; border: 0; border-radius: 8px; }
+</style>
+</head>
+<body>
+  <main>
+    <div class="row">
+      <button type="button" role="combobox" aria-haspopup="listbox">Admin</button>
+      <button type="button" class="save-btn">Save</button>
+    </div>
+    <div>
+      <button type="button" class="grad-btn">Sign out</button>
+    </div>
+  </main>
+</body>
+</html>`,
+      "utf8",
+    );
+
+    const res = await runCli(
+      ["lint", "ui", pagePath, "--viewports", "desktop", "--json", "--strict-public"],
+      calDir,
+    );
+    expect(res.code).toBe(0);
+    const parsed = JSON.parse(res.stdout) as { findings: { rule: string }[] };
+    expect(parsed.findings.some((f) => f.rule === "layout/sibling-button-ratio")).toBe(false);
+    expect(parsed.findings.some((f) => f.rule === "wcag/text-contrast")).toBe(false);
+  }, 30_000);
 });

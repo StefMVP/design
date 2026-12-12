@@ -95,6 +95,7 @@ export function evaluateDomInPage(cfg: BrowserEvalConfig): unknown {
       }
       if (stack.length === 0 && csCur.backgroundImage && csCur.backgroundImage !== "none") {
         overBgImage = true;
+        break;
       }
       cur = cur.parentElement;
     }
@@ -345,8 +346,12 @@ export function evaluateDomInPage(cfg: BrowserEvalConfig): unknown {
       .trim();
     return visibleText.length <= 1;
   };
+  const isComboboxTrigger = (btn: Element): boolean =>
+    btn.getAttribute("role") === "combobox" || btn.getAttribute("aria-haspopup") === "listbox";
   for (const parent of document.querySelectorAll("div, footer, section")) {
-    const btns = [...parent.children].filter((c) => c.tagName === "BUTTON" && visible(c));
+    const btns = [...parent.children].filter(
+      (c) => c.tagName === "BUTTON" && visible(c) && !isComboboxTrigger(c),
+    );
     if (btns.length === 2) {
       const b0 = btns[0];
       const b1 = btns[1];
