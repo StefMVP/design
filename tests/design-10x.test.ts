@@ -1992,4 +1992,63 @@ url = "app.html"
     expect(parsed.findings.some((f) => f.rule === "layout/sibling-button-ratio")).toBe(false);
     expect(parsed.findings.some((f) => f.rule === "wcag/text-contrast")).toBe(false);
   }, 30_000);
+
+  test("ignores aria-hidden 1x1px Radix bubble select in nativeSelectCount and mobile/tap-target-size", async () => {
+    const calDir = join(tmpDir, "cal-radix-select");
+    mkdirSync(calDir, { recursive: true });
+    const pagePath = join(calDir, "radix-form-select.html");
+    writeFileSync(
+      pagePath,
+      `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, sans-serif; background: #ffffff; color: #161614; font-size: 14px; }
+  main { padding: 16px; }
+  button[role="combobox"] { width: 100%; height: 40px; background: #ffffff; color: #161614; border: 1px solid #cbd5e1; border-radius: 8px; text-align: left; padding: 0 12px; }
+  .sr-select { position: absolute; border: 0; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
+</style>
+</head>
+<body>
+  <main>
+    <form>
+      <button type="button" role="combobox" aria-haspopup="listbox">Weekly</button>
+      <select aria-hidden="true" tabindex="-1" class="sr-select">
+        <option value="weekly">Weekly</option>
+      </select>
+    </form>
+  </main>
+</body>
+</html>`,
+      "utf8",
+    );
+
+    const manifestPath = join(calDir, "audit.toml");
+    writeFileSync(
+      manifestPath,
+      `out_dir = "out"
+viewports = ["mobile"]
+wait_ms = 50
+
+[[routes]]
+name = "radix-form"
+url = "radix-form-select.html"
+`,
+      "utf8",
+    );
+
+    const res = await runCli(["audit", manifestPath, "--json", "--strict-public"], calDir);
+    expect(res.code).toBe(0);
+    const parsed = JSON.parse(res.stdout) as {
+      runs: {
+        findings: { rule: string }[];
+        telemetry: { nativeSelectCount: number };
+      }[];
+    };
+    const run = parsed.runs[0];
+    expect(run?.telemetry.nativeSelectCount).toBe(0);
+    expect(run?.findings.some((f) => f.rule === "mobile/tap-target-size")).toBe(false);
+  }, 30_000);
 });

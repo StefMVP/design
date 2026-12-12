@@ -65,7 +65,11 @@ export function evaluateDomInPage(cfg: BrowserEvalConfig): unknown {
   }[] = [];
 
   const visible = (el: Element): boolean => {
+    if (el.getAttribute("aria-hidden") === "true" && el.tagName === "SELECT") {
+      return false;
+    }
     const r = el.getBoundingClientRect();
+    if (r.width <= 1 && r.height <= 1) return false;
     const cs = getComputedStyle(el);
     return (
       r.width > 0 &&
