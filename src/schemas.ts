@@ -108,6 +108,9 @@ export const TasteProfileBudgetsSchema = z
     max_sibling_button_ratio: z.number().positive().optional(),
     max_copy_words: z.number().int().positive().optional(),
     no_left_sidebar: z.boolean().optional(),
+    no_filter_pileup: z.boolean().optional(),
+    no_desktop_table_overflow: z.boolean().optional(),
+    mobile_above_the_fold: z.boolean().optional(),
     required_font_families: z.array(z.string().min(1)).optional(),
   })
   .catchall(z.union([z.boolean(), z.number(), z.string(), z.array(z.string())]));

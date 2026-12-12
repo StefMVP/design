@@ -18,7 +18,10 @@ export type BudgetFlag =
   | "no-caption-slop"
   | "require-structural-visual"
   | "no-eyebrows"
-  | "no-left-sidebar";
+  | "no-left-sidebar"
+  | "no-filter-pileup"
+  | "no-desktop-table-overflow"
+  | "mobile-above-the-fold";
 
 export interface ResolvedBudget {
   readonly viewports: readonly ViewportPreset[];
@@ -218,6 +221,15 @@ export function resolveBudget(profile: TasteProfile): ResolvedBudget {
   }
   if (readBoolBudget(b, "no_eyebrows", true)) flags.add("no-eyebrows");
   if (readBoolBudget(b, "no_left_sidebar", false)) flags.add("no-left-sidebar");
+  if (readBoolBudget(b, "no_filter_pileup", profile.mode === "utility")) {
+    flags.add("no-filter-pileup");
+  }
+  if (readBoolBudget(b, "no_desktop_table_overflow", profile.mode === "utility")) {
+    flags.add("no-desktop-table-overflow");
+  }
+  if (readBoolBudget(b, "mobile_above_the_fold", profile.mode === "utility")) {
+    flags.add("mobile-above-the-fold");
+  }
 
   const defaultMaxHeader =
     profile.mode === "editorial" ? 999 : profile.mode === "domain-media" ? 120 : 88;

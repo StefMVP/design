@@ -422,6 +422,297 @@ export function evaluateDomInPage(cfg: BrowserEvalConfig): unknown {
     }
   }
 
+  // 4b2. Filter/control bar pileup (multi-row wrapped filter pills/dropdowns)
+  if (flagSet.has("no-filter-pileup")) {
+    const scopeRoot = document.querySelector("main") ?? document.body;
+    const matchedBars: {
+      el: Element;
+      rows: number;
+      count: number;
+      height: number;
+      isTablist: boolean;
+      samples: string[];
+    }[] = [];
+
+    for (const el of scopeRoot.querySelectorAll("div, section, aside, [role=tablist]")) {
+      if (!visible(el)) continue;
+      if (
+        el.closest(
+          'dialog, [role="dialog"], [role="alertdialog"], nav, header, footer, table, thead, tbody, form, [role="grid"], [role="listbox"], [role="menu"]',
+        )
+      ) {
+        continue;
+      }
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 240 || rect.height < 68 || rect.height > 320 || rect.top > 760) continue;
+      if (
+        el.querySelector(
+          "table, article, h1, h2, h3, textarea, img, video, canvas, iframe, pre, code",
+        )
+      ) {
+        continue;
+      }
+      const rawText = (el instanceof HTMLElement ? el.innerText : (el.textContent ?? "")).trim();
+      if (rawText.length === 0 || rawText.length > 340) continue;
+
+      const isTablist = el.getAttribute("role") === "tablist";
+      // Skip right-hand sidebar/detail rails and stat grids (not page filter bars)
+      const vw = window.innerWidth;
+      if (!isTablist && rect.left > vw * 0.35 && rect.width < vw * 0.68) continue;
+      // Skip containers that merely wrap a clean 1-row [role=tablist] plus a separate action bar
+      if (!isTablist) {
+        const innerTablist = el.querySelector('[role="tablist"]');
+        if (innerTablist) {
+          const innerTabs = [...innerTablist.querySelectorAll('[role="tab"], button')].filter(
+            visible,
+          );
+          const tabTops = innerTabs.map((t) => t.getBoundingClientRect().top);
+          const tabSpread = tabTops.length > 1 ? Math.max(...tabTops) - Math.min(...tabTops) : 0;
+          if (tabSpread <= 16) {
+            const nonTabControls = [
+              ...el.querySelectorAll(
+                'button, select, input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]), [role="combobox"]',
+              ),
+            ].filter((c) => visible(c) && !innerTablist.contains(c));
+            if (nonTabControls.length < 4) continue;
+          }
+        }
+      }
+      // Skip multi-field data entry forms (>=2 non-search inputs)
+      const nonSearchInputs = [
+        ...el.querySelectorAll(
+          'input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="search"])',
+        ),
+      ].filter((inp) => {
+        if (!visible(inp)) return false;
+        const ph = (inp.getAttribute("placeholder") ?? "").toLowerCase();
+        const aria = (inp.getAttribute("aria-label") ?? "").toLowerCase();
+        return !ph.includes("search") && !aria.includes("search") && !ph.includes("filter");
+      });
+      if (nonSearchInputs.length >= 2) continue;
+      // Skip intentional CSS Grid numeric stat/guard tile strips (each tile has a prominent number)
+      const elCs = getComputedStyle(el);
+      if (elCs.display === "grid" && !isTablist) {
+        const directBtns = [...el.children].filter((c) => c.tagName === "BUTTON" && visible(c));
+        if (
+          directBtns.length >= 4 &&
+          directBtns.length <= 8 &&
+          directBtns.every(
+            (b) => /\d+/.test((b.textContent ?? "").trim()) && b.querySelector("b, strong"),
+          )
+        ) {
+          continue;
+        }
+      }
+
+      const controls = [
+        ...el.querySelectorAll(
+          'button, select, input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]), [role="combobox"], [role="tab"]',
+        ),
+      ].filter((ctrl) => {
+        if (!visible(ctrl)) return false;
+        if (ctrl.closest('dialog, [role="dialog"], [role="alertdialog"], [role="menu"]')) {
+          return false;
+        }
+        const cr = ctrl.getBoundingClientRect();
+        return cr.height >= 20 && cr.height <= 54 && cr.width >= 20;
+      });
+      // Skip giant heatmap / calendar / matrix button grids (> 24 controls)
+      if (controls.length < (isTablist ? 3 : 4) || controls.length > 24) continue;
+
+      const sorted = controls
+        .map((ctrl) => ({ ctrl, r: ctrl.getBoundingClientRect() }))
+        .sort((a, b) => a.r.top - b.r.top || a.r.left - b.r.left);
+      const rows: { top: number; items: typeof sorted }[] = [];
+      for (const item of sorted) {
+        const last = rows[rows.length - 1];
+        if (!last || item.r.top - last.top > 16) {
+          rows.push({ top: item.r.top, items: [item] });
+        } else {
+          last.items.push(item);
+        }
+      }
+      if (rows.length < 2) continue;
+
+      const firstRow = rows[0];
+      const lastRow = rows[rows.length - 1];
+      if (!firstRow || !lastRow) continue;
+      const spanY = lastRow.top - firstRow.top;
+      if (spanY < 32) continue;
+
+      const hasMultiControlRow = rows.some((row) => row.items.length >= 2);
+      if (!hasMultiControlRow) continue;
+
+      const compactCount = sorted.filter((item) => item.r.width < rect.width * 0.78).length;
+      if (compactCount / sorted.length < 0.6) continue;
+
+      const isPileup = isTablist
+        ? rows.length >= 2 && controls.length >= 3
+        : (rows.length >= 3 && controls.length >= 4) ||
+          (rows.length >= 2 && controls.length >= 7 && Math.round(rect.height) >= 76);
+      if (!isPileup) continue;
+
+      const samples = sorted.slice(0, 4).map(({ ctrl }) => {
+        const t = (
+          ctrl.getAttribute("aria-label") ||
+          (ctrl instanceof HTMLElement ? ctrl.innerText : (ctrl.textContent ?? ""))
+        )
+          .replace(/\s+/g, " ")
+          .trim()
+          .slice(0, 22);
+        return t ? `"${t}"` : ctrl.tagName.toLowerCase();
+      });
+
+      matchedBars.push({
+        el,
+        rows: rows.length,
+        count: controls.length,
+        height: Math.round(rect.height),
+        isTablist,
+        samples,
+      });
+    }
+
+    // Deduplicate nested containers: keep outermost pure control bar (unless a child is a tablist and parent adds no extra controls).
+    const dedupedBars = matchedBars.filter(
+      (cand) => !matchedBars.some((other) => other.el !== cand.el && other.el.contains(cand.el)),
+    );
+    for (const bar of dedupedBars) {
+      if (bar.isTablist) {
+        faults.push([
+          "layout/no-filter-pileup",
+          `tablist wrapped onto ${bar.rows} rows (${bar.count} tabs, ${bar.height}px tall: ${bar.samples.join(", ")}); keep tabs on one horizontal scrollable row`,
+        ]);
+      } else {
+        faults.push([
+          "layout/no-filter-pileup",
+          `filter bar stacked into ${bar.rows} rows (${bar.count} controls, ${bar.height}px tall: ${bar.samples.join(", ")}); collapse overflow filters into a single-row Filters button with active count badge`,
+        ]);
+      }
+    }
+  }
+
+  // 4b3. Desktop/laptop/tablet table horizontal overflow (avoid lazy min-width pushing columns offscreen)
+  if (flagSet.has("no-desktop-table-overflow") && !isMobile) {
+    const scopeRoot = document.querySelector("main") ?? document.body;
+    const vw = window.innerWidth;
+    for (const tbl of scopeRoot.querySelectorAll("table")) {
+      if (!visible(tbl)) continue;
+      if (tbl.closest('dialog, [role="dialog"], [role="alertdialog"], [data-wide-matrix="true"]')) {
+        continue;
+      }
+      const tr = tbl.getBoundingClientRect();
+      if (tr.width < 200 || tr.height < 40) continue;
+      let scroller: Element | null = tbl.parentElement;
+      while (scroller && scroller !== document.body) {
+        const cs = getComputedStyle(scroller);
+        if (
+          cs.overflowX === "auto" ||
+          cs.overflowX === "scroll" ||
+          cs.overflowX === "hidden" ||
+          cs.overflowX === "clip"
+        ) {
+          break;
+        }
+        scroller = scroller.parentElement;
+      }
+      const containerW = scroller ? scroller.clientWidth : vw;
+      if (containerW <= 0) continue;
+      const overflowPx = Math.round(tr.width - containerW);
+      if (vw >= 1200 && overflowPx > 28) {
+        faults.push([
+          "layout/no-desktop-table-overflow",
+          `table overflows container by ${overflowPx}px (${Math.round(tr.width)}px vs ${Math.round(containerW)}px); size columns to fit onscreen, compact verbose pills, or fold secondary metadata`,
+        ]);
+      } else if (vw >= 768 && vw < 1200 && overflowPx > 180 && tr.width > containerW * 1.32) {
+        const pctHidden = Math.round((overflowPx / containerW) * 100);
+        faults.push([
+          "layout/no-desktop-table-overflow",
+          `table pushes ${pctHidden}% (${overflowPx}px) offscreen on tablet (${Math.round(tr.width)}px vs ${Math.round(containerW)}px); fold secondary metadata onto sub-lines so key metrics remain visible`,
+        ]);
+      }
+    }
+  }
+
+  // 4b4. Mobile above-the-fold chrome budget (keep mobile headers/subheaders/controls compact so work starts near top)
+  if (flagSet.has("mobile-above-the-fold") && isMobile && window.innerHeight >= 600) {
+    const scopeRoot = document.querySelector("main") ?? document.body;
+    const vh = window.innerHeight;
+    // Skip modal-open states (where an active dialog overlays the screen) and centered single-card auth/error pages
+    const hasOpenDialog = Boolean(
+      document.querySelector('dialog[open], [role="dialog"], [role="alertdialog"]'),
+    );
+    const isScrollableWorkspace = document.documentElement.scrollHeight > vh + 80;
+    if (!hasOpenDialog && isScrollableWorkspace) {
+      // Check A: Oversized multi-line mobile page title / header stack
+      for (const h1 of scopeRoot.querySelectorAll("h1")) {
+        if (!visible(h1)) continue;
+        const hr = h1.getBoundingClientRect();
+        if (hr.top > 360) continue;
+        const hcs = getComputedStyle(h1);
+        const hFont = Number.parseFloat(hcs.fontSize) || 0;
+        const hText = (h1.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 40);
+        if (hFont >= 22 && hr.height > 54) {
+          faults.push([
+            "mobile/above-the-fold-chrome",
+            `mobile h1 "${hText}" wraps to ${Math.round(hr.height)}px at ${Math.round(hFont)}px; keep mobile page titles compact single-line (<=20px) and hide desktop subheaders on small screens`,
+          ]);
+          break;
+        }
+        // Check h1 + immediate subtitle + back-button block height
+        const hBlock = h1.closest("header, div");
+        if (hBlock && hBlock !== scopeRoot) {
+          const br = hBlock.getBoundingClientRect();
+          const hasSubCopy = Boolean(hBlock.querySelector("p"));
+          const isPureHeadingBlock =
+            !hBlock.querySelector("table, input, select, ul, ol") && br.height <= 240;
+          if (hasSubCopy && isPureHeadingBlock && br.height > 104) {
+            faults.push([
+              "mobile/above-the-fold-chrome",
+              `mobile heading + subheader block for "${hText}" takes ${Math.round(br.height)}px (>104px); hide verbose desktop subtitle below 640px and keep title compact`,
+            ]);
+            break;
+          }
+        }
+      }
+
+      // Check B: Primary workspace content pushed too far down below the fold (> 350px on 844px phone)
+      let firstWorkTop = Number.POSITIVE_INFINITY;
+      const workCandidates = scopeRoot.querySelectorAll(
+        'table, [role="table"], ul[aria-label], [data-testid*="table"], [data-testid*="list"], canvas, form',
+      );
+      for (const el of workCandidates) {
+        if (!visible(el)) continue;
+        if (el.closest('nav, header, [role="tablist"], [role="dialog"]')) continue;
+        const r = el.getBoundingClientRect();
+        if (r.height < 80 || r.width < 180) continue;
+        if (r.top < firstWorkTop) firstWorkTop = r.top;
+      }
+      // Also consider primary bordered form/data cards even when a table exists further down the page
+      for (const el of scopeRoot.querySelectorAll("section, div")) {
+        if (!visible(el)) continue;
+        if (el.closest('nav, header, [role="tablist"], [role="dialog"]')) continue;
+        const r = el.getBoundingClientRect();
+        if (r.height < 160 || r.height > vh * 2.5 || r.width < 260) continue;
+        const cs = getComputedStyle(el);
+        const hasSurface =
+          Number.parseFloat(cs.borderTopWidth) > 0 &&
+          cs.backgroundColor !== "rgba(0, 0, 0, 0)" &&
+          cs.backgroundColor !== "transparent";
+        const inputs = el.querySelectorAll("input, select, textarea, [role=combobox]").length;
+        if (hasSurface && inputs >= 2 && r.top < firstWorkTop) {
+          firstWorkTop = r.top;
+        }
+      }
+      if (firstWorkTop !== Number.POSITIVE_INFINITY && firstWorkTop > 350) {
+        faults.push([
+          "mobile/above-the-fold-chrome",
+          `primary content starts at y=${Math.round(firstWorkTop)}px (>350px on ${vh}px mobile screen); tighten mobile header/subheader/tabs and collapse stacked filters into a Filters button`,
+        ]);
+      }
+    }
+  }
+
   // 4c. Header logo visible ink height (catch padded SVGs or comically tiny marks)
   for (const el of document.querySelectorAll("header svg, .topbar svg, header img, .topbar img")) {
     if (!visible(el)) continue;

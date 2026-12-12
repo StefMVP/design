@@ -19,6 +19,8 @@ export const VIEWPORT_SCOPED_RULES = new Set([
   "overflow-x",
   "utility/header-height-cap",
   "layout/no-toolbar-wrap",
+  "layout/no-filter-pileup",
+  "layout/no-desktop-table-overflow",
   "layout/no-sibling-overlap",
   "layout/no-clipped-controls",
   "layout/sibling-button-ratio",
@@ -27,6 +29,7 @@ export const VIEWPORT_SCOPED_RULES = new Set([
   "layout/dialog-viewport-overflow",
   "layout/dialog-header-close-overlap",
   "mobile/header-height-cap",
+  "mobile/above-the-fold-chrome",
   "mobile/tap-target-size",
   "mobile/sheet-navbar-slice",
 ]);
@@ -34,6 +37,12 @@ export const VIEWPORT_SCOPED_RULES = new Set([
 const RULE_FIX_HINTS: Readonly<Record<string, string>> = {
   "layout/no-clipped-controls":
     "Allow controls to wrap, apply min-width: 0, or enable overflow-x: auto instead of clipping interactive controls inside overflow-x: hidden/clip containers",
+  "layout/no-filter-pileup":
+    "Collapse stacked filter pills, dropdowns, and search controls onto a single compact row using a Filters button (with active-count badge) opening a popover/sheet, or a single-row horizontal scroll strip",
+  "layout/no-desktop-table-overflow":
+    "Fit table columns within the viewport on desktop/laptop (>=1200px) and keep key metrics visible on tablet by compacting verbose status pills and folding secondary metadata onto sub-lines instead of forcing wide min-width horizontal scroll",
+  "mobile/above-the-fold-chrome":
+    "Keep mobile page titles single-line (<=20px), hide verbose desktop subtitles below 640px, tighten top control chrome, and collapse stacked filters into a Filters button so primary content starts above the fold (y <= 340px)",
   "layout/no-left-sidebar":
     "Remove the vertical left-rail navigation sidebar and move primary navigation into a compact top bar or command menu",
   "layout/dialog-viewport-overflow":

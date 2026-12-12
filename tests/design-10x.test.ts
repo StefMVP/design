@@ -2051,4 +2051,280 @@ url = "radix-form-select.html"
     expect(run?.telemetry.nativeSelectCount).toBe(0);
     expect(run?.findings.some((f) => f.rule === "mobile/tap-target-size")).toBe(false);
   }, 30_000);
+
+  test("layout/no-filter-pileup flags multi-row stacked filter bars and passes single-row Filters trigger", async () => {
+    const fpDir = join(tmpDir, "filter-pileup");
+    mkdirSync(fpDir, { recursive: true });
+
+    const badPage = join(fpDir, "stacked-filters.html");
+    writeFileSync(
+      badPage,
+      `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, sans-serif; background: #f4f5f7; color: #1f2430; font-size: 14px; }
+  main { padding: 16px; }
+  .filters { display: flex; flex-wrap: wrap; gap: 8px; }
+  .pill { height: 36px; padding: 0 12px; border-radius: 999px; border: 1px solid #c6ccda; background: #ffffff; color: #1f2430; }
+</style>
+</head>
+<body>
+  <main>
+    <div class="filters">
+      <button type="button" class="pill">All</button>
+      <button type="button" class="pill">Active</button>
+      <button type="button" class="pill">Deploying</button>
+      <button type="button" class="pill">Pilot</button>
+      <button type="button" class="pill">Onboarding</button>
+      <button type="button" class="pill">Expansion (18)</button>
+      <button type="button" role="combobox" class="pill">Owner: All</button>
+    </div>
+  </main>
+</body>
+</html>`,
+      "utf8",
+    );
+
+    const goodPage = join(fpDir, "single-row-filters.html");
+    writeFileSync(
+      goodPage,
+      `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, sans-serif; background: #f4f5f7; color: #1f2430; font-size: 14px; }
+  main { padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+  .filters { display: flex; align-items: center; gap: 8px; }
+  .btn { height: 36px; padding: 0 12px; border-radius: 8px; border: 1px solid #c6ccda; background: #ffffff; color: #1f2430; }
+  .stack { display: flex; flex-direction: column; gap: 8px; }
+  .stack button { width: 100%; height: 40px; border-radius: 8px; border: 1px solid #c6ccda; background: #ffffff; color: #1f2430; text-align: left; padding: 0 12px; }
+</style>
+</head>
+<body>
+  <main>
+    <div class="filters">
+      <button type="button" class="btn">Filters (2)</button>
+      <button type="button" class="btn">Search</button>
+    </div>
+    <div class="stack">
+      <button type="button">Account settings</button>
+      <button type="button">Billing plan</button>
+      <button type="button">Notifications</button>
+      <button type="button">Security</button>
+    </div>
+  </main>
+</body>
+</html>`,
+      "utf8",
+    );
+
+    const badRes = await runCli(
+      ["lint", "ui", badPage, "--viewports", "mobile", "--json", "--strict-public"],
+      fpDir,
+    );
+    expect(badRes.code).toBe(1);
+    const badParsed = JSON.parse(badRes.stdout) as { findings: { rule: string }[] };
+    expect(badParsed.findings.some((f) => f.rule === "layout/no-filter-pileup")).toBe(true);
+
+    const goodRes = await runCli(
+      ["lint", "ui", goodPage, "--viewports", "mobile", "--json", "--strict-public"],
+      fpDir,
+    );
+    expect(goodRes.code).toBe(0);
+    const goodParsed = JSON.parse(goodRes.stdout) as { findings: { rule: string }[] };
+    expect(goodParsed.findings.some((f) => f.rule === "layout/no-filter-pileup")).toBe(false);
+  }, 30_000);
+
+  test("layout/no-desktop-table-overflow flags wide desktop/tablet tables pushed offscreen and passes responsive tables", async () => {
+    const tblDir = join(tmpDir, "table-overflow");
+    mkdirSync(tblDir, { recursive: true });
+
+    const badPage = join(tblDir, "wide-table.html");
+    writeFileSync(
+      badPage,
+      `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, sans-serif; background: #f4f5f7; color: #1f2430; font-size: 14px; }
+  main { padding: 16px; }
+  .scroll { overflow-x: auto; background: #ffffff; border: 1px solid #c6ccda; border-radius: 8px; }
+  table { width: 100%; min-width: 1420px; border-collapse: collapse; }
+  th, td { padding: 10px 12px; text-align: left; border-bottom: 1px solid #e2e8f0; }
+</style>
+</head>
+<body>
+  <main>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>Campaign</th><th>Status</th><th>Audience</th><th>Sent</th><th>Opens</th><th>Clicks</th></tr></thead>
+        <tbody><tr><td>Spring Promo</td><td>Sent</td><td>All Stores</td><td>42</td><td>55%</td><td>12%</td></tr></tbody>
+      </table>
+    </div>
+  </main>
+</body>
+</html>`,
+      "utf8",
+    );
+
+    const goodPage = join(tblDir, "fit-table.html");
+    writeFileSync(
+      goodPage,
+      `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, sans-serif; background: #f4f5f7; color: #1f2430; font-size: 14px; }
+  main { padding: 16px; }
+  .scroll { overflow-x: auto; background: #ffffff; border: 1px solid #c6ccda; border-radius: 8px; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { padding: 10px 12px; text-align: left; border-bottom: 1px solid #e2e8f0; }
+</style>
+</head>
+<body>
+  <main>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>Campaign</th><th>Status</th><th>Sent</th><th>Opens</th><th>Clicks</th></tr></thead>
+        <tbody><tr><td>Spring Promo</td><td>Sent</td><td>42</td><td>55%</td><td>12%</td></tr></tbody>
+      </table>
+    </div>
+  </main>
+</body>
+</html>`,
+      "utf8",
+    );
+
+    const badLaptop = await runCli(
+      ["lint", "ui", badPage, "--viewports", "laptop,tablet", "--json", "--strict-public"],
+      tblDir,
+    );
+    expect(badLaptop.code).toBe(1);
+    const badParsed = JSON.parse(badLaptop.stdout) as { findings: { rule: string }[] };
+    expect(
+      badParsed.findings.filter((f) => f.rule === "layout/no-desktop-table-overflow"),
+    ).toHaveLength(2);
+
+    const goodLaptop = await runCli(
+      ["lint", "ui", goodPage, "--viewports", "laptop,tablet", "--json", "--strict-public"],
+      tblDir,
+    );
+    expect(goodLaptop.code).toBe(0);
+    const goodParsed = JSON.parse(goodLaptop.stdout) as { findings: { rule: string }[] };
+    expect(goodParsed.findings.some((f) => f.rule === "layout/no-desktop-table-overflow")).toBe(
+      false,
+    );
+  }, 30_000);
+
+  test("mobile/above-the-fold-chrome flags tall stacked mobile headers pushing content down and passes compact headers", async () => {
+    const mobDir = join(tmpDir, "mobile-chrome");
+    mkdirSync(mobDir, { recursive: true });
+
+    const badPage = join(mobDir, "bloated-mobile.html");
+    writeFileSync(
+      badPage,
+      `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, sans-serif; background: #f4f5f7; color: #1f2430; font-size: 14px; }
+  header { height: 56px; padding: 0 16px; display: flex; align-items: center; background: #ffffff; border-bottom: 1px solid #c6ccda; }
+  main { padding: 16px; display: flex; flex-direction: column; gap: 16px; }
+  .tenant-box { height: 84px; background: #ffffff; border: 1px solid #c6ccda; border-radius: 8px; padding: 12px; }
+  .title-block h1 { margin: 0; font-size: 28px; line-height: 34px; width: 220px; }
+  .title-block p { margin: 6px 0 0; color: #5f667a; }
+  .actions { height: 96px; background: #ffffff; border: 1px solid #c6ccda; border-radius: 8px; padding: 12px; }
+  table { width: 100%; background: #ffffff; border-collapse: collapse; }
+  td { padding: 18px 12px; border-bottom: 1px solid #e2e8f0; }
+</style>
+</head>
+<body>
+  <header><strong>Acme Ops</strong></header>
+  <main>
+    <div class="tenant-box">Tenant: Northside Fleet</div>
+    <div class="title-block">
+      <h1>New Camera Review</h1>
+      <p>Dense grid entry for camera review observations across multi-store sites.</p>
+    </div>
+    <div class="actions"><button type="button" style="height:36px">Save</button></div>
+    <table>
+      <tbody>
+        <tr><td>Row 1</td></tr><tr><td>Row 2</td></tr><tr><td>Row 3</td></tr>
+        <tr><td>Row 4</td></tr><tr><td>Row 5</td></tr><tr><td>Row 6</td></tr>
+        <tr><td>Row 7</td></tr><tr><td>Row 8</td></tr><tr><td>Row 9</td></tr>
+        <tr><td>Row 10</td></tr><tr><td>Row 11</td></tr><tr><td>Row 12</td></tr>
+      </tbody>
+    </table>
+  </main>
+</body>
+</html>`,
+      "utf8",
+    );
+
+    const goodPage = join(mobDir, "compact-mobile.html");
+    writeFileSync(
+      goodPage,
+      `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, sans-serif; background: #f4f5f7; color: #1f2430; font-size: 14px; }
+  header { height: 56px; padding: 0 16px; display: flex; align-items: center; background: #ffffff; border-bottom: 1px solid #c6ccda; }
+  main { padding: 12px 16px; display: flex; flex-direction: column; gap: 10px; }
+  .title-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .title-row h1 { margin: 0; font-size: 18px; line-height: 24px; }
+  table { width: 100%; background: #ffffff; border-collapse: collapse; }
+  td { padding: 18px 12px; border-bottom: 1px solid #e2e8f0; }
+</style>
+</head>
+<body>
+  <header><strong>Acme Ops</strong></header>
+  <main>
+    <div class="title-row">
+      <h1>New Camera Review</h1>
+      <button type="button" style="height:36px;padding:0 12px;background:#2c3548;color:#ffffff;border:0;border-radius:6px">Submit</button>
+    </div>
+    <table>
+      <tbody>
+        <tr><td>Row 1</td></tr><tr><td>Row 2</td></tr><tr><td>Row 3</td></tr>
+        <tr><td>Row 4</td></tr><tr><td>Row 5</td></tr><tr><td>Row 6</td></tr>
+        <tr><td>Row 7</td></tr><tr><td>Row 8</td></tr><tr><td>Row 9</td></tr>
+        <tr><td>Row 10</td></tr><tr><td>Row 11</td></tr><tr><td>Row 12</td></tr>
+      </tbody>
+    </table>
+  </main>
+</body>
+</html>`,
+      "utf8",
+    );
+
+    const badRes = await runCli(
+      ["lint", "ui", badPage, "--viewports", "mobile", "--json", "--strict-public"],
+      mobDir,
+    );
+    expect(badRes.code).toBe(1);
+    const badParsed = JSON.parse(badRes.stdout) as { findings: { rule: string }[] };
+    expect(badParsed.findings.some((f) => f.rule === "mobile/above-the-fold-chrome")).toBe(true);
+
+    const goodRes = await runCli(
+      ["lint", "ui", goodPage, "--viewports", "mobile", "--json", "--strict-public"],
+      mobDir,
+    );
+    expect(goodRes.code).toBe(0);
+    const goodParsed = JSON.parse(goodRes.stdout) as { findings: { rule: string }[] };
+    expect(goodParsed.findings.some((f) => f.rule === "mobile/above-the-fold-chrome")).toBe(false);
+  }, 30_000);
 });
