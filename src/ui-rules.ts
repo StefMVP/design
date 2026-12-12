@@ -24,6 +24,8 @@ export const VIEWPORT_SCOPED_RULES = new Set([
   "layout/sibling-button-ratio",
   "layout/logo-min-ink-height",
   "layout/no-left-sidebar",
+  "layout/dialog-viewport-overflow",
+  "layout/dialog-header-close-overlap",
   "mobile/header-height-cap",
   "mobile/tap-target-size",
   "mobile/sheet-navbar-slice",
@@ -34,6 +36,10 @@ const RULE_FIX_HINTS: Readonly<Record<string, string>> = {
     "Allow controls to wrap, apply min-width: 0, or enable overflow-x: auto instead of clipping interactive controls inside overflow-x: hidden/clip containers",
   "layout/no-left-sidebar":
     "Remove the vertical left-rail navigation sidebar and move primary navigation into a compact top bar or command menu",
+  "layout/dialog-viewport-overflow":
+    "Constrain dialog/popover width and height within the viewport (e.g. max-width: calc(100vw - 32px), max-height: calc(100vh - 32px)) and enable overflow-y: auto on the dialog body",
+  "layout/dialog-header-close-overlap":
+    "Add right padding to the dialog heading or place the title and close button in a flex row with gap so they never collide",
   "typography/required-font-family":
     "Apply one of the profile's required_font_families to body and heading elements so fallback or marketing fonts do not bleed into product UI",
 };

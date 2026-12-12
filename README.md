@@ -43,11 +43,11 @@ Add `--json` to any command for machine output.
 
 | Command | Does |
 |---|---|
-| `design lint ui <url-or-file>` | Contrast, hue budget, button width ratio, eyebrow text, font family and layout overflow across 5 responsive viewports. |
+| `design lint ui <url-or-file>` | Contrast, hue budget, button width ratio, dialog layout, eyebrow text, font family and layout overflow across 6 responsive viewports. |
 | `design lint readme <path-or-repo>...` | Intro length, eyebrows, em-dashes, AI filler, broken links, image size, alt text, light and dark image pairs, banner size. |
 | `design lint report <file>` | Copy rules for an HTML report, plus CSP, data URI images and video controls for [Folio](https://github.com/StefMVP/folio). |
 | `design report build <spec.json> --out <dest.html>` | Build a standalone Folio HTML report (`technical-report`, `visual-review`, or `walkthrough`) with `--audience` filtering, `compare` blocks and `lint report`. |
-| `design audit <manifest.toml>` | Audit multiple routes across responsive viewports, capture screenshots, collect DOM telemetry and suggest candidate rules. |
+| `design audit <manifest.toml>` | Audit multiple routes and interactive states across responsive viewports in parallel (`--concurrency`), capture screenshots, collect DOM telemetry and suggest candidate rules. |
 | `design proto <manifest.toml>` | Inject CSS and JS overlays onto live pages, capture 2x frames and generate a pan and zoom HTML board with `?solo=<id>`. |
 | `design context [--target ui\|readme\|report]` | Print the active profile, its budgets, bans and plugin briefs. |
 | `design media <manifest.toml>` | Render HTML to PNG or WebP in light and dark at 2x. Use it for README heroes. |

@@ -8,6 +8,7 @@ export const VIEWPORT_DIMENSIONS: Readonly<
   "tablet-landscape": { width: 1024, height: 768 },
   tablet: { width: 768, height: 1024 },
   mobile: { width: 390, height: 844 },
+  "mobile-landscape": { width: 844, height: 390 },
 };
 
 export type BudgetFlag =

@@ -1299,3 +1299,652 @@ describe("6. Clipped controls & collapsed tab overlap detection", () => {
     }
   }, 30_000);
 });
+
+describe("7. Audit v3: mobile-landscape, modal checks, icon calibration, route overrides, states & concurrency", () => {
+  test("mobile-landscape preset (844x390) enforces mobile header cap & tap targets while keeping --viewports all at 5 presets", async () => {
+    expect(parseViewportsFlag("all")).toEqual([
+      "desktop",
+      "laptop",
+      "tablet-landscape",
+      "tablet",
+      "mobile",
+    ]);
+    expect(parseViewportsFlag("mobile,mobile-landscape")).toEqual(["mobile", "mobile-landscape"]);
+    expect(parseViewportsFlag("all-extended")).toEqual([
+      "desktop",
+      "laptop",
+      "tablet-landscape",
+      "tablet",
+      "mobile",
+      "mobile-landscape",
+    ]);
+
+    const mlDir = join(tmpDir, "mobile-landscape");
+    mkdirSync(mlDir, { recursive: true });
+    const badMlPage = join(mlDir, "bad-ml.html");
+    writeFileSync(
+      badMlPage,
+      `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, sans-serif; background: #ffffff; color: #161614; font-size: 14px; }
+  header { height: 80px; padding: 0 16px; display: flex; align-items: center; border-bottom: 1px solid #d4d0c5; }
+  header h1 { margin: 0; font-size: 18px; }
+  main { padding: 12px 16px; }
+  main button { height: 22px; padding: 2px 10px; background: #1d4ed8; color: #ffffff; border: 0; border-radius: 4px; }
+</style>
+</head>
+<body>
+  <header><h1>Landscape App</h1></header>
+  <main><button type="button">Filter</button></main>
+</body>
+</html>`,
+      "utf8",
+    );
+
+    const badRes = await runCli(
+      ["lint", "ui", badMlPage, "--viewports", "mobile-landscape", "--json", "--strict-public"],
+      mlDir,
+    );
+    expect(badRes.code).toBe(1);
+    const badParsed = JSON.parse(badRes.stdout) as {
+      viewports: string[];
+      findings: { rule: string }[];
+    };
+    expect(badParsed.viewports).toEqual(["mobile-landscape:844x390"]);
+    expect(badParsed.findings.some((f) => f.rule === "mobile/header-height-cap")).toBe(true);
+    expect(badParsed.findings.some((f) => f.rule === "mobile/tap-target-size")).toBe(true);
+
+    const cleanMlPage = join(mlDir, "clean-ml.html");
+    writeFileSync(
+      cleanMlPage,
+      `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, sans-serif; background: #ffffff; color: #161614; font-size: 14px; }
+  header { height: 52px; padding: 0 16px; display: flex; align-items: center; border-bottom: 1px solid #d4d0c5; }
+  header h1 { margin: 0; font-size: 18px; }
+  main { padding: 12px 16px; }
+  main button { height: 34px; padding: 4px 12px; background: #1d4ed8; color: #ffffff; border: 0; border-radius: 6px; }
+</style>
+</head>
+<body>
+  <header><h1>Landscape App</h1></header>
+  <main><button type="button">Filter</button></main>
+</body>
+</html>`,
+      "utf8",
+    );
+
+    const cleanRes = await runCli(
+      ["lint", "ui", cleanMlPage, "--viewports", "mobile-landscape", "--json", "--strict-public"],
+      mlDir,
+    );
+    expect(cleanRes.code).toBe(0);
+    const cleanParsed = JSON.parse(cleanRes.stdout) as { findings: unknown[] };
+    expect(cleanParsed.findings).toHaveLength(0);
+  }, 30_000);
+
+  test("layout/dialog-viewport-overflow and layout/dialog-header-close-overlap catch broken modals and pass clean scrollable ones", async () => {
+    const modalDir = join(tmpDir, "modal-checks");
+    mkdirSync(modalDir, { recursive: true });
+
+    const badModal = join(modalDir, "bad-modal.html");
+    writeFileSync(
+      badModal,
+      `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, sans-serif; background: #ffffff; color: #161614; font-size: 14px; }
+  [role="dialog"] {
+    position: fixed;
+    top: 24px;
+    left: 20px;
+    width: 440px;
+    height: 920px;
+    background: #ffffff;
+    border: 1px solid #d4d0c5;
+    border-radius: 8px;
+    padding: 16px;
+  }
+  [role="dialog"] h2 {
+    margin: 0;
+    font-size: 18px;
+    width: 100%;
+    height: 32px;
+    line-height: 32px;
+  }
+  .close-btn {
+    position: absolute;
+    top: 16px;
+    left: 20px;
+    width: 32px;
+    height: 32px;
+    background: #ffffff;
+    color: #161614;
+    border: 1px solid #d4d0c5;
+    border-radius: 6px;
+  }
+  .dialog-footer {
+    position: absolute;
+    bottom: 16px;
+    left: 16px;
+  }
+  .dialog-footer button {
+    height: 34px;
+    padding: 4px 12px;
+    background: #1d4ed8;
+    color: #ffffff;
+    border: 0;
+    border-radius: 6px;
+  }
+</style>
+</head>
+<body>
+  <div role="dialog" aria-modal="true">
+    <h2>Create Promotion Campaign</h2>
+    <button type="button" class="close-btn" aria-label="Close dialog">×</button>
+    <p>Form fields here.</p>
+    <footer class="dialog-footer"><button type="submit">Save</button></footer>
+  </div>
+</body>
+</html>`,
+      "utf8",
+    );
+
+    const badRes = await runCli(
+      ["lint", "ui", badModal, "--viewports", "mobile", "--json", "--strict-public"],
+      modalDir,
+    );
+    expect(badRes.code).toBe(1);
+    const badParsed = JSON.parse(badRes.stdout) as {
+      findings: { rule: string; fix_hint?: string }[];
+    };
+    const overflowFinding = badParsed.findings.find(
+      (f) => f.rule === "layout/dialog-viewport-overflow",
+    );
+    const overlapFinding = badParsed.findings.find(
+      (f) => f.rule === "layout/dialog-header-close-overlap",
+    );
+    expect(overflowFinding).toBeDefined();
+    expect(overflowFinding?.fix_hint).toBeTruthy();
+    expect(overlapFinding).toBeDefined();
+    expect(overlapFinding?.fix_hint).toBeTruthy();
+
+    // Clean scrollable modal: fits inside viewport height with internal overflow-y: auto and flex header
+    const cleanModal = join(modalDir, "clean-modal.html");
+    writeFileSync(
+      cleanModal,
+      `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, sans-serif; background: #ffffff; color: #161614; font-size: 14px; }
+  [role="dialog"] {
+    position: fixed;
+    top: 16px;
+    left: 16px;
+    width: calc(100vw - 32px);
+    max-height: calc(100vh - 32px);
+    background: #ffffff;
+    border: 1px solid #d4d0c5;
+    border-radius: 8px;
+    display: flex;
+    flex-direction: column;
+  }
+  .dlg-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 16px;
+    border-bottom: 1px solid #e5e7eb;
+  }
+  .dlg-head h2 { margin: 0; font-size: 18px; }
+  .dlg-head button {
+    width: 32px;
+    height: 32px;
+    background: #ffffff;
+    color: #161614;
+    border: 1px solid #d4d0c5;
+    border-radius: 6px;
+  }
+  .dlg-body {
+    overflow-y: auto;
+    padding: 16px;
+    flex: 1;
+  }
+  .tall-form { height: 1100px; }
+  .dlg-foot {
+    padding: 12px 16px;
+    border-top: 1px solid #e5e7eb;
+  }
+  .dlg-foot button {
+    height: 34px;
+    padding: 4px 12px;
+    background: #1d4ed8;
+    color: #ffffff;
+    border: 0;
+    border-radius: 6px;
+  }
+</style>
+</head>
+<body>
+  <div role="dialog" aria-modal="true">
+    <div class="dlg-head">
+      <h2>Create Promotion</h2>
+      <button type="button" aria-label="Close dialog">×</button>
+    </div>
+    <div class="dlg-body"><div class="tall-form">Scrollable form body</div></div>
+    <footer class="dlg-foot"><button type="submit">Save</button></footer>
+  </div>
+</body>
+</html>`,
+      "utf8",
+    );
+
+    const cleanRes = await runCli(
+      ["lint", "ui", cleanModal, "--viewports", "mobile", "--json", "--strict-public"],
+      modalDir,
+    );
+    expect(cleanRes.code).toBe(0);
+    const cleanParsed = JSON.parse(cleanRes.stdout) as { findings: unknown[] };
+    expect(cleanParsed.findings).toHaveLength(0);
+  }, 30_000);
+
+  test("layout/sibling-button-ratio ignores text CTA + compact square icon button but catches unequal text button pairs", async () => {
+    const btnDir = join(tmpDir, "sibling-btn-cal");
+    mkdirSync(btnDir, { recursive: true });
+
+    const iconPairPage = join(btnDir, "icon-pair.html");
+    writeFileSync(
+      iconPairPage,
+      `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, sans-serif; background: #ffffff; color: #161614; font-size: 14px; padding: 20px; }
+  .row { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+  .cta { width: 180px; height: 36px; background: #1d4ed8; color: #ffffff; border: 0; border-radius: 6px; }
+  .icon-btn { width: 34px; height: 34px; background: #ffffff; color: #161614; border: 1px solid #d4d0c5; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; }
+</style>
+</head>
+<body>
+  <main>
+    <div class="row">
+      <button type="button" class="cta">Log touchpoint</button>
+      <button type="button" class="icon-btn" aria-label="Help">?</button>
+    </div>
+    <div class="row">
+      <button type="button" class="cta">Export report</button>
+      <button type="button" class="icon-btn" aria-label="More options"><svg width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="2" fill="currentColor"/></svg></button>
+    </div>
+  </main>
+</body>
+</html>`,
+      "utf8",
+    );
+
+    const iconRes = await runCli(
+      ["lint", "ui", iconPairPage, "--viewports", "desktop", "--json", "--strict-public"],
+      btnDir,
+    );
+    expect(iconRes.code).toBe(0);
+    const iconParsed = JSON.parse(iconRes.stdout) as { findings: { rule: string }[] };
+    expect(iconParsed.findings.some((f) => f.rule === "layout/sibling-button-ratio")).toBe(false);
+
+    const unequalTextPage = join(btnDir, "unequal-text.html");
+    writeFileSync(
+      unequalTextPage,
+      `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, sans-serif; background: #ffffff; color: #161614; font-size: 14px; padding: 20px; }
+  .row { display: flex; align-items: center; gap: 8px; }
+  .wide { width: 220px; height: 36px; background: #1d4ed8; color: #ffffff; border: 0; border-radius: 6px; }
+  .narrow { width: 60px; height: 36px; background: #ffffff; color: #161614; border: 1px solid #d4d0c5; border-radius: 6px; }
+</style>
+</head>
+<body>
+  <main>
+    <div class="row">
+      <button type="button" class="wide">Approve</button>
+      <button type="button" class="narrow">Deny</button>
+    </div>
+  </main>
+</body>
+</html>`,
+      "utf8",
+    );
+
+    const unequalRes = await runCli(
+      ["lint", "ui", unequalTextPage, "--viewports", "desktop", "--json", "--strict-public"],
+      btnDir,
+    );
+    expect(unequalRes.code).toBe(1);
+    const unequalParsed = JSON.parse(unequalRes.stdout) as { findings: { rule: string }[] };
+    expect(unequalParsed.findings.some((f) => f.rule === "layout/sibling-button-ratio")).toBe(true);
+  }, 30_000);
+
+  test(".design/config.toml [[route_overrides]] applies profile and ignore_rules in both lintUi and runAudit", async () => {
+    const ovDir = join(tmpDir, "route-overrides");
+    mkdirSync(join(ovDir, ".design"), { recursive: true });
+    mkdirSync(join(ovDir, "marketing"), { recursive: true });
+    mkdirSync(join(ovDir, "app"), { recursive: true });
+
+    writeFileSync(
+      join(ovDir, ".design", "config.toml"),
+      `profile = "dev-utility"
+
+[[route_overrides]]
+pattern = "**/marketing/*"
+profile = "readme-editorial"
+ignore_rules = ["eyebrow"]
+reason = "Editorial marketing landing pages allow large display headlines and kicker labels"
+`,
+      "utf8",
+    );
+
+    // Marketing page has 48px display headline (fails dev-utility 28px cap, passes readme-editorial 72px cap)
+    // and an eyebrow (ignored by route_overrides).
+    const marketingPage = join(ovDir, "marketing", "launch.html");
+    writeFileSync(
+      marketingPage,
+      `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<style>
+  body { margin: 0; font-family: system-ui, sans-serif; background: #ffffff; color: #161614; padding: 24px; }
+  .eyebrow { text-transform: uppercase; letter-spacing: 1.5px; font-size: 11px; }
+  h1 { font-size: 48px; margin: 8px 0; }
+</style>
+</head>
+<body>
+  <main>
+    <div class="eyebrow">NEW RELEASE</div>
+    <h1>Big Editorial Headline</h1>
+  </main>
+</body>
+</html>`,
+      "utf8",
+    );
+
+    // App page has the same eyebrow and 48px heading, but does NOT match **/marketing/* so it fails.
+    const appPage = join(ovDir, "app", "dashboard.html");
+    writeFileSync(
+      appPage,
+      `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<style>
+  body { margin: 0; font-family: system-ui, sans-serif; background: #ffffff; color: #161614; padding: 24px; }
+  .eyebrow { text-transform: uppercase; letter-spacing: 1.5px; font-size: 11px; }
+  h1 { font-size: 48px; margin: 8px 0; }
+</style>
+</head>
+<body>
+  <main>
+    <div class="eyebrow">APP SECTION</div>
+    <h1>Oversized App Title</h1>
+  </main>
+</body>
+</html>`,
+      "utf8",
+    );
+
+    // 1. design lint ui on marketing page uses readme-editorial + ignores eyebrow -> 0 findings
+    const mktLint = await runCli(
+      ["lint", "ui", marketingPage, "--viewports", "desktop", "--json", "--strict-public"],
+      ovDir,
+    );
+    expect(mktLint.code).toBe(0);
+    const mktParsed = JSON.parse(mktLint.stdout) as { profile: string; findings: unknown[] };
+    expect(mktParsed.profile).toBe("readme-editorial");
+    expect(mktParsed.findings).toHaveLength(0);
+
+    // 2. design lint ui on app page uses dev-utility -> fails both eyebrow and utility/max-font-size
+    const appLint = await runCli(
+      ["lint", "ui", appPage, "--viewports", "desktop", "--json", "--strict-public"],
+      ovDir,
+    );
+    expect(appLint.code).toBe(1);
+    const appParsed = JSON.parse(appLint.stdout) as {
+      profile: string;
+      findings: { rule: string }[];
+    };
+    expect(appParsed.profile).toBe("dev-utility");
+    expect(appParsed.findings.some((f) => f.rule === "eyebrow")).toBe(true);
+    expect(appParsed.findings.some((f) => f.rule === "utility/max-font-size")).toBe(true);
+
+    // 3. design audit applies route_overrides and per-route ignore_rules
+    const manifestPath = join(ovDir, "audit.toml");
+    writeFileSync(
+      manifestPath,
+      `out_dir = "out"
+viewports = ["desktop"]
+wait_ms = 20
+
+[[routes]]
+name = "marketing"
+url = "marketing/launch.html"
+
+[[routes]]
+name = "app"
+url = "app/dashboard.html"
+ignore_rules = ["eyebrow"]
+`,
+      "utf8",
+    );
+
+    const auditRes = await runCli(["audit", manifestPath, "--json", "--strict-public"], ovDir);
+    expect(auditRes.code).toBe(0);
+    const auditParsed = JSON.parse(auditRes.stdout) as {
+      runs: {
+        route: string;
+        profile?: string;
+        ignored_rules?: string[];
+        findings: { rule: string }[];
+      }[];
+    };
+    expect(auditParsed.runs).toHaveLength(2);
+    const mktRun = auditParsed.runs[0];
+    const appRun = auditParsed.runs[1];
+    expect(mktRun?.profile).toBe("readme-editorial");
+    expect(mktRun?.ignored_rules).toEqual(["eyebrow"]);
+    expect(mktRun?.findings).toHaveLength(0);
+
+    expect(appRun?.profile).toBe("dev-utility");
+    expect(appRun?.ignored_rules).toEqual(["eyebrow"]);
+    expect(appRun?.findings.some((f) => f.rule === "eyebrow")).toBe(false);
+    expect(appRun?.findings.some((f) => f.rule === "utility/max-font-size")).toBe(true);
+  }, 30_000);
+
+  test("design audit executes route actions, [[routes.states]], dark theme, modal capture, and --concurrency 2 with deterministic order", async () => {
+    const stateDir = join(tmpDir, "audit-states");
+    mkdirSync(stateDir, { recursive: true });
+
+    const interactivePage = join(stateDir, "app.html");
+    writeFileSync(
+      interactivePage,
+      `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, sans-serif; background: #ffffff; color: #161614; font-size: 14px; }
+  html.dark body { background: #111827; color: #f9fafb; }
+  header { height: 52px; padding: 0 16px; display: flex; align-items: center; gap: 12px; border-bottom: 1px solid #d4d0c5; }
+  header h1 { margin: 0; font-size: 18px; }
+  main { padding: 16px; }
+  button { height: 34px; padding: 4px 12px; background: #1d4ed8; color: #ffffff; border: 0; border-radius: 6px; cursor: pointer; }
+  .panel { margin-top: 12px; padding: 12px; border: 1px solid #d4d0c5; border-radius: 6px; }
+  .hidden { display: none; }
+  .eyebrow { text-transform: uppercase; letter-spacing: 1.5px; font-size: 11px; }
+  [role="dialog"] {
+    position: fixed;
+    top: 20px;
+    left: 20px;
+    width: 1600px;
+    height: 300px;
+    background: #ffffff;
+    color: #161614;
+    border: 1px solid #d4d0c5;
+    padding: 16px;
+  }
+</style>
+</head>
+<body>
+  <header>
+    <h1>Interactive CRM</h1>
+    <button type="button" role="tab" id="tab-activity">Activity</button>
+    <button type="button" id="open-modal-btn">Open Modal</button>
+  </header>
+  <main>
+    <div id="default-panel" class="panel">Default overview</div>
+    <div id="activity-panel" class="panel hidden">
+      <div class="eyebrow">ACTIVITY TAB</div>
+      <p>Recent activity loaded.</p>
+    </div>
+    <div id="dark-indicator" class="panel"></div>
+  </main>
+  <div id="demo-modal" role="dialog" class="hidden">
+    <h2>Wide Modal</h2>
+    <p>This modal intentionally overflows viewport width.</p>
+  </div>
+  <script>
+    document.getElementById("tab-activity").addEventListener("click", () => {
+      document.getElementById("default-panel").classList.add("hidden");
+      document.getElementById("activity-panel").classList.remove("hidden");
+    });
+    document.getElementById("open-modal-btn").addEventListener("click", () => {
+      document.getElementById("demo-modal").classList.remove("hidden");
+    });
+  </script>
+</body>
+</html>`,
+      "utf8",
+    );
+
+    const manifestPath = join(stateDir, "audit.toml");
+    writeFileSync(
+      manifestPath,
+      `out_dir = "out"
+viewports = ["desktop", "mobile"]
+wait_ms = 20
+
+[[routes]]
+name = "crm"
+url = "app.html"
+
+  [[routes.states]]
+  name = "activity-tab"
+  viewports = ["desktop"]
+  actions = [
+    { kind = "click", role = "tab", name = "Activity" },
+    { kind = "click", selector = "#missing-optional-btn", optional = true },
+  ]
+
+  [[routes.states]]
+  name = "modal-open"
+  viewports = ["desktop"]
+  actions = [
+    { kind = "click", text = "Open Modal" },
+    { kind = "wait_selector", selector = "#demo-modal" },
+  ]
+
+  [[routes.states]]
+  name = "dark-mode"
+  viewports = ["desktop"]
+  actions = [
+    { kind = "theme", mode = "dark" },
+    { kind = "evaluate", script = "document.getElementById('dark-indicator').textContent = document.documentElement.classList.contains('dark') ? 'DARK_ACTIVE' : 'LIGHT'" },
+  ]
+
+  [[routes.states]]
+  name = "missing-required"
+  viewports = ["desktop"]
+  actions = [
+    { kind = "click", selector = "#does-not-exist" },
+  ]
+`,
+      "utf8",
+    );
+
+    const auditCmd = parseArgs(["audit", manifestPath, "--concurrency", "2", "--json"]);
+    expect(auditCmd.kind).toBe("audit");
+    if (auditCmd.kind === "audit") {
+      expect(auditCmd.concurrency).toBe(2);
+    }
+
+    const res = await runCli(
+      ["audit", manifestPath, "--concurrency", "2", "--json", "--strict-public"],
+      stateDir,
+    );
+    expect(res.code).toBe(0);
+    const parsed = JSON.parse(res.stdout) as {
+      runs: {
+        route: string;
+        viewport: string;
+        screenshot: string;
+        findings: { rule: string; message: string }[];
+      }[];
+    };
+
+    // Deterministic manifest declaration order:
+    // default (desktop, mobile) + 4 states (each desktop) = 6 runs
+    expect(parsed.runs.map((r) => `${r.route}@${r.viewport}`)).toEqual([
+      "crm@desktop",
+      "crm@mobile",
+      "crm/activity-tab@desktop",
+      "crm/modal-open@desktop",
+      "crm/dark-mode@desktop",
+      "crm/missing-required@desktop",
+    ]);
+
+    for (const run of parsed.runs) {
+      expect(existsSync(run.screenshot)).toBe(true);
+    }
+
+    const defaultDesktop = parsed.runs[0];
+    const activityRun = parsed.runs[2];
+    const modalRun = parsed.runs[3];
+    const darkRun = parsed.runs[4];
+    const missingRun = parsed.runs[5];
+
+    expect(defaultDesktop?.findings).toHaveLength(0);
+    // Activity tab revealed the .eyebrow element and skipped optional missing click without error
+    expect(activityRun?.screenshot.endsWith("crm--activity-tab-desktop.png")).toBe(true);
+    expect(activityRun?.findings.some((f) => f.rule === "eyebrow")).toBe(true);
+    expect(activityRun?.findings.some((f) => f.rule === "audit/action-failed")).toBe(false);
+
+    // Modal state opened #demo-modal and triggered layout/dialog-viewport-overflow
+    expect(modalRun?.screenshot.endsWith("crm--modal-open-desktop.png")).toBe(true);
+    expect(modalRun?.findings.some((f) => f.rule === "layout/dialog-viewport-overflow")).toBe(true);
+
+    // Dark mode ran cleanly with 0 findings
+    expect(darkRun?.screenshot.endsWith("crm--dark-mode-desktop.png")).toBe(true);
+    expect(darkRun?.findings).toHaveLength(0);
+
+    // Required missing click emitted audit/action-failed without crashing the audit run
+    expect(missingRun?.findings.some((f) => f.rule === "audit/action-failed")).toBe(true);
+  }, 45_000);
+});

@@ -13,6 +13,7 @@ import {
   PluginRequestSchema,
   PluginResponseSchema,
   type PluginScope,
+  type RouteOverride,
   type TasteProfile,
   TasteProfileSchema,
 } from "./schemas.ts";
@@ -166,13 +167,76 @@ function loadPluginDir(
 export function loadProjectConfig(repoRoot: string): DesignProjectConfig {
   const cfgPath = join(repoRoot, ".design", "config.toml");
   if (!existsSync(cfgPath)) {
-    return {};
+    return DesignProjectConfigSchema.parse({});
   }
   const parsed = DesignProjectConfigSchema.safeParse(parseTomlFile(cfgPath));
   if (!parsed.success) {
     throw new Error(`Invalid project config ${cfgPath}: ${parsed.error.message}`);
   }
   return parsed.data;
+}
+
+export interface ResolvedRouteOverrides {
+  readonly profile?: string;
+  readonly ignoreRules: ReadonlySet<string>;
+  readonly matchedOverrides: readonly RouteOverride[];
+}
+
+function extractUrlPathname(rawUrl: string): string {
+  try {
+    return new URL(rawUrl).pathname;
+  } catch {
+    const cleaned = rawUrl.split(/[?#]/, 1)[0] ?? rawUrl;
+    return cleaned.startsWith("/") ? cleaned : `/${cleaned}`;
+  }
+}
+
+export function matchRoutePattern(pathname: string, pattern: string): boolean {
+  if (pattern.length > 2 && pattern.startsWith("/") && pattern.endsWith("/")) {
+    const body = pattern.slice(1, -1);
+    const re = new RegExp(body);
+    return re.test(pathname);
+  }
+  const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&");
+  const globbed = escaped
+    .replaceAll("**", "\u0000")
+    .replaceAll("*", "[^/]*")
+    .replaceAll("\u0000", ".*");
+  return new RegExp(`^${globbed}$`).test(pathname);
+}
+
+export function resolveRouteOverrides(
+  url: string,
+  projectConfig: DesignProjectConfig,
+  routeProfile?: string,
+  routeIgnoreRules?: readonly string[],
+): ResolvedRouteOverrides {
+  const pathname = extractUrlPathname(url);
+  const matchedOverrides: RouteOverride[] = [];
+  const ignoreRules = new Set<string>();
+  let overrideProfile: string | undefined;
+
+  for (const override of projectConfig.route_overrides ?? []) {
+    if (matchRoutePattern(pathname, override.pattern)) {
+      matchedOverrides.push(override);
+      if (override.profile) {
+        overrideProfile = override.profile;
+      }
+      for (const rule of override.ignore_rules) {
+        ignoreRules.add(rule);
+      }
+    }
+  }
+
+  for (const rule of routeIgnoreRules ?? []) {
+    ignoreRules.add(rule);
+  }
+
+  return {
+    profile: routeProfile ?? overrideProfile,
+    ignoreRules,
+    matchedOverrides,
+  };
 }
 
 export function resolveDesignContext(options: {

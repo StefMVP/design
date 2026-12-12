@@ -1,5 +1,10 @@
 import type { ContextTarget } from "./context.ts";
-import { type Finding, VIEWPORT_PRESETS, type ViewportPreset } from "./schemas.ts";
+import {
+  type Finding,
+  STANDARD_VIEWPORT_PRESETS,
+  VIEWPORT_PRESETS,
+  type ViewportPreset,
+} from "./schemas.ts";
 
 type CliCommand =
   | {
@@ -41,6 +46,7 @@ type CliCommand =
       readonly viewports?: readonly ViewportPreset[];
       readonly storageState?: string;
       readonly profile?: string;
+      readonly concurrency?: number;
       readonly failOnError: boolean;
       readonly json: boolean;
       readonly strictPublic: boolean;
@@ -78,11 +84,11 @@ type CliCommand =
 const HELP_TEXT = `design - check UI, READMEs and HTML reports against your taste in a real browser
 
 Usage:
-  design lint ui <url-or-file> [--profile NAME] [--viewports desktop,laptop,tablet-landscape,tablet,mobile|all] [--storage-state FILE] [--vw W] [--vh H] [--json] [--strict-public]
+  design lint ui <url-or-file> [--profile NAME] [--viewports desktop,laptop,tablet-landscape,tablet,mobile,mobile-landscape|all|all-extended] [--storage-state FILE] [--vw W] [--vh H] [--json] [--strict-public]
   design lint readme <path-or-repo> [more-paths...] [--json] [--strict-public]
   design lint report <file> [--json] [--strict-public]
   design report build <spec.json> --out <dest.html> [--audience NAME] [--no-lint] [--json] [--strict-public]
-  design audit <manifest.toml> [--viewports ...] [--out <dir>] [--storage-state FILE] [--profile NAME] [--fail-on-error] [--json] [--strict-public]
+  design audit <manifest.toml> [--viewports ...] [--out <dir>] [--storage-state FILE] [--profile NAME] [--concurrency N] [--fail-on-error] [--json] [--strict-public]
   design proto <manifest.toml> [--out <dir>] [--storage-state FILE] [--lint] [--board|--no-board] [--json] [--strict-public]
   design context [--profile NAME] [--target ui|readme|report] [--strict-public] [--json]
   design media <manifest.toml> [--json]
@@ -123,12 +129,16 @@ export function parseViewportsFlag(raw: string): ViewportPreset[] {
     .filter(Boolean);
   if (parts.length === 0) {
     throw new Error(
-      "Empty --viewports list. Expected desktop, laptop, tablet-landscape, tablet, mobile, or all.",
+      "Empty --viewports list. Expected desktop, laptop, tablet-landscape, tablet, mobile, mobile-landscape, all, or all-extended.",
     );
   }
   const out: ViewportPreset[] = [];
   for (const p of parts) {
     if (p === "all") {
+      for (const preset of STANDARD_VIEWPORT_PRESETS) {
+        if (!out.includes(preset)) out.push(preset);
+      }
+    } else if (p === "all-extended") {
       for (const preset of VIEWPORT_PRESETS) {
         if (!out.includes(preset)) out.push(preset);
       }
@@ -136,7 +146,7 @@ export function parseViewportsFlag(raw: string): ViewportPreset[] {
       if (!out.includes(p)) out.push(p);
     } else {
       throw new Error(
-        `Invalid viewport '${p}'. Expected desktop, laptop, tablet-landscape, tablet, mobile, or all.`,
+        `Invalid viewport '${p}'. Expected desktop, laptop, tablet-landscape, tablet, mobile, mobile-landscape, all, or all-extended.`,
       );
     }
   }
@@ -296,6 +306,7 @@ export function parseArgs(argv: readonly string[]): CliCommand {
     let viewports: ViewportPreset[] | undefined;
     let storageState: string | undefined;
     let profile: string | undefined;
+    let concurrency: number | undefined;
     let failOnError = false;
     let json = false;
     let strictPublic = false;
@@ -314,6 +325,15 @@ export function parseArgs(argv: readonly string[]): CliCommand {
       } else if (a === "--profile") {
         profile = parseFlagValue(allRest, i, a);
         i += 1;
+      } else if (a === "--concurrency") {
+        const parsed = parseIntFlag(parseFlagValue(allRest, i, a), a);
+        if (parsed < 1 || parsed > 12) {
+          throw new Error(
+            `Invalid --concurrency '${parsed}'. Expected an integer between 1 and 12.`,
+          );
+        }
+        concurrency = parsed;
+        i += 1;
       } else if (a === "--fail-on-error") {
         failOnError = true;
       } else if (a === "--json") {
@@ -330,7 +350,7 @@ export function parseArgs(argv: readonly string[]): CliCommand {
     }
     if (!manifest) {
       throw new Error(
-        "Usage: design audit <manifest.toml> [--viewports ...] [--out <dir>] [--storage-state FILE] [--profile NAME] [--fail-on-error] [--json] [--strict-public]",
+        "Usage: design audit <manifest.toml> [--viewports ...] [--out <dir>] [--storage-state FILE] [--profile NAME] [--concurrency N] [--fail-on-error] [--json] [--strict-public]",
       );
     }
     return {
@@ -340,6 +360,7 @@ export function parseArgs(argv: readonly string[]): CliCommand {
       viewports,
       storageState,
       profile,
+      concurrency,
       failOnError,
       json,
       strictPublic,
@@ -599,6 +620,7 @@ async function main(): Promise<void> {
           viewports: command.viewports,
           storageState: command.storageState,
           profile: command.profile,
+          concurrency: command.concurrency,
           strictPublic: command.strictPublic,
         });
         if (command.json) {

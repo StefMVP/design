@@ -31,7 +31,7 @@ export function buildBrowserEvalConfig(
   budget: ResolvedBudget,
   vp: ViewportSpec,
 ): BrowserEvalConfig {
-  const viewportKind = vp.width <= 480 ? "mobile" : "wide";
+  const viewportKind = vp.width <= 480 || (vp.height <= 450 && vp.width <= 900) ? "mobile" : "wide";
   return {
     viewportKind,
     maxHeaderH: budget.maxHeaderHeightPx,
@@ -338,14 +338,26 @@ export function evaluateDomInPage(cfg: BrowserEvalConfig): unknown {
   }
 
   // 4. Sibling button ratio
+  const isCompactSquareIconButton = (btn: Element, rect: DOMRect): boolean => {
+    if (rect.width > 44 || Math.abs(rect.width - rect.height) > 10) return false;
+    const visibleText = (btn instanceof HTMLElement ? btn.innerText : (btn.textContent ?? ""))
+      .replace(/\s+/g, "")
+      .trim();
+    return visibleText.length <= 1;
+  };
   for (const parent of document.querySelectorAll("div, footer, section")) {
     const btns = [...parent.children].filter((c) => c.tagName === "BUTTON" && visible(c));
     if (btns.length === 2) {
       const b0 = btns[0];
       const b1 = btns[1];
       if (!b0 || !b1) continue;
-      const w0 = b0.getBoundingClientRect().width;
-      const w1 = b1.getBoundingClientRect().width;
+      const r0 = b0.getBoundingClientRect();
+      const r1 = b1.getBoundingClientRect();
+      if (isCompactSquareIconButton(b0, r0) || isCompactSquareIconButton(b1, r1)) {
+        continue;
+      }
+      const w0 = r0.width;
+      const w1 = r1.width;
       const ratio = Math.max(w0, w1) / Math.max(1, Math.min(w0, w1));
       if (ratio > cfg.maxBtnRatio) {
         faults.push([
@@ -772,6 +784,88 @@ export function evaluateDomInPage(cfg: BrowserEvalConfig): unknown {
     }
   }
 
+  // 4e-ii. Dialog / Drawer / Popover viewport overflow & header close-button overlap
+  const dialogSelector =
+    '[role="dialog"], [role="alertdialog"], [data-slot="dialog-content"], [data-slot="sheet-content"], [data-radix-popper-content-wrapper]';
+  const allVisibleDialogs = [...document.querySelectorAll(dialogSelector)].filter(visible);
+  const visibleDialogs = allVisibleDialogs.filter(
+    (el) => !allVisibleDialogs.some((other) => other !== el && other.contains(el)),
+  );
+  const hasScrollableY = (el: Element): boolean => {
+    const oy = getComputedStyle(el).overflowY;
+    return (oy === "auto" || oy === "scroll") && el.scrollHeight > el.clientHeight + 2;
+  };
+  for (const dialog of visibleDialogs) {
+    const rect = dialog.getBoundingClientRect();
+    const dialogHasScroll =
+      hasScrollableY(dialog) ||
+      [...dialog.querySelectorAll("*")].some((child) => visible(child) && hasScrollableY(child));
+
+    const overflowLeft = rect.left < -2;
+    const overflowRight = rect.right > window.innerWidth + 2;
+    const overflowBottom = !dialogHasScroll && rect.bottom > window.innerHeight + 2;
+
+    if (overflowLeft || overflowRight || overflowBottom) {
+      const edges: string[] = [];
+      if (overflowLeft) edges.push(`left ${Math.round(rect.left)}px`);
+      if (overflowRight) {
+        edges.push(`right ${Math.round(rect.right)}px > ${window.innerWidth}px`);
+      }
+      if (overflowBottom) {
+        edges.push(`bottom ${Math.round(rect.bottom)}px > ${window.innerHeight}px`);
+      }
+      faults.push([
+        "layout/dialog-viewport-overflow",
+        `open dialog/popover extends past viewport (${edges.join(", ")}) without internal scrolling`,
+      ]);
+    } else if (!dialogHasScroll) {
+      const footerButtons = [
+        ...dialog.querySelectorAll(
+          'footer button, [data-slot="dialog-footer"] button, button[type="submit"], button',
+        ),
+      ].filter(visible);
+      const offscreenBtn = footerButtons.find(
+        (btn) => btn.getBoundingClientRect().top >= window.innerHeight - 2,
+      );
+      if (offscreenBtn) {
+        const br = offscreenBtn.getBoundingClientRect();
+        faults.push([
+          "layout/dialog-viewport-overflow",
+          `dialog action button ${labelFor(offscreenBtn)} sits below viewport (top ${Math.round(br.top)}px >= ${window.innerHeight}px) without scrolling`,
+        ]);
+      }
+    }
+
+    const closeButtons = [
+      ...dialog.querySelectorAll(
+        '[aria-label*="close" i], button[data-slot*="close"], [data-radix-dialog-close]',
+      ),
+    ].filter(visible);
+    const headings = [...dialog.querySelectorAll('h1, h2, h3, [data-slot="dialog-title"]')].filter(
+      visible,
+    );
+
+    let reportedCloseOverlap = false;
+    for (const closeBtn of closeButtons) {
+      if (reportedCloseOverlap) break;
+      const cr = closeBtn.getBoundingClientRect();
+      for (const heading of headings) {
+        if (closeBtn.contains(heading) || heading.contains(closeBtn)) continue;
+        const hr = heading.getBoundingClientRect();
+        const ox = Math.min(cr.right, hr.right) - Math.max(cr.left, hr.left);
+        const oy = Math.min(cr.bottom, hr.bottom) - Math.max(cr.top, hr.top);
+        if (ox >= 4 && oy >= 4) {
+          faults.push([
+            "layout/dialog-header-close-overlap",
+            `dialog close button ${labelFor(closeBtn)} overlaps heading ${labelFor(heading)} by ${Math.round(ox)}x${Math.round(oy)}px`,
+          ]);
+          reportedCloseOverlap = true;
+          break;
+        }
+      }
+    }
+  }
+
   // 4f. Structural product taste checks: no-left-sidebar and required-font-family
   if (flagSet.has("no-left-sidebar") && window.innerWidth >= 768) {
     const minSidebarHeight = Math.min(window.innerHeight * 0.5, 420);
@@ -1064,13 +1158,15 @@ export async function runDomLint(options: {
         label:
           options.viewportWidth <= 480
             ? "mobile"
-            : options.viewportWidth <= 900
-              ? "tablet"
-              : options.viewportWidth <= 1120
-                ? "tablet-landscape"
-                : options.viewportWidth <= 1360
-                  ? "laptop"
-                  : "desktop",
+            : options.viewportHeight <= 450 && options.viewportWidth <= 900
+              ? "mobile-landscape"
+              : options.viewportWidth <= 900
+                ? "tablet"
+                : options.viewportWidth <= 1120
+                  ? "tablet-landscape"
+                  : options.viewportWidth <= 1360
+                    ? "laptop"
+                    : "desktop",
         width: options.viewportWidth,
         height: options.viewportHeight,
       },

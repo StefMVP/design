@@ -1,12 +1,18 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import type { Page } from "playwright-core";
 import { z } from "zod";
 import { launchChromium } from "./browser.ts";
 import { selectProfile } from "./context.ts";
-import { resolveDesignContext } from "./plugins.ts";
+import { resolveDesignContext, resolveRouteOverrides } from "./plugins.ts";
 import { type ResolvedBudget, resolveBudget, VIEWPORT_DIMENSIONS } from "./profiles.ts";
-import { AuditManifestSchema, type Finding, type ViewportPreset } from "./schemas.ts";
+import {
+  type AuditAction,
+  AuditManifestSchema,
+  type Finding,
+  type ViewportPreset,
+} from "./schemas.ts";
 import { collectViewportFindings, RawBrowserEvalSchema } from "./ui-rules.ts";
 import { buildBrowserEvalConfig, evaluateDomInPage } from "./ui-snapshot.ts";
 
@@ -31,6 +37,8 @@ export interface AuditRunEntry {
   readonly width: number;
   readonly height: number;
   readonly screenshot: string;
+  readonly profile?: string;
+  readonly ignored_rules?: readonly string[];
   readonly findings: readonly Finding[];
   readonly telemetry: AuditTelemetry;
 }
@@ -520,6 +528,158 @@ export function generateSuggestedRules(
   return suggestions;
 }
 
+const ACTION_TIMEOUT_MS = 2500;
+
+function formatActionError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  const firstLine = raw.split("\n", 1)[0] ?? raw;
+  return firstLine.slice(0, 180);
+}
+
+function describeClickAction(action: Extract<AuditAction, { kind: "click" }>): string {
+  if (action.selector) return `selector="${action.selector}"`;
+  if (action.role) {
+    return action.name ? `role="${action.role}" name="${action.name}"` : `role="${action.role}"`;
+  }
+  return `text="${action.text ?? ""}"`;
+}
+
+async function executeAuditActions(options: {
+  readonly page: Page;
+  readonly actions: readonly AuditAction[];
+  readonly fileLabel: string;
+  readonly viewportTag: string;
+}): Promise<Finding[]> {
+  const { page, actions, fileLabel, viewportTag } = options;
+  const actionFindings: Finding[] = [];
+
+  for (const action of actions) {
+    switch (action.kind) {
+      case "click": {
+        try {
+          const base = action.selector
+            ? page.locator(action.selector)
+            : action.role
+              ? page.getByRole(
+                  action.role as Parameters<Page["getByRole"]>[0],
+                  action.name ? { name: action.name } : undefined,
+                )
+              : page.getByText(action.text ?? "");
+          const target = action.nth !== undefined ? base.nth(action.nth) : base.first();
+          await target.waitFor({ state: "visible", timeout: ACTION_TIMEOUT_MS });
+          await target.click({ timeout: ACTION_TIMEOUT_MS });
+        } catch (err) {
+          if (!action.optional) {
+            actionFindings.push({
+              severity: "error",
+              rule: "audit/action-failed",
+              file: fileLabel,
+              line: 0,
+              message: `${viewportTag}click action failed (${describeClickAction(action)}): ${formatActionError(err)}`,
+            });
+          }
+        }
+        break;
+      }
+      case "fill": {
+        try {
+          const target = page.locator(action.selector).first();
+          await target.waitFor({ state: "visible", timeout: ACTION_TIMEOUT_MS });
+          await target.fill(action.value, { timeout: ACTION_TIMEOUT_MS });
+        } catch (err) {
+          if (!action.optional) {
+            actionFindings.push({
+              severity: "error",
+              rule: "audit/action-failed",
+              file: fileLabel,
+              line: 0,
+              message: `${viewportTag}fill action failed (selector="${action.selector}"): ${formatActionError(err)}`,
+            });
+          }
+        }
+        break;
+      }
+      case "press": {
+        try {
+          await page.keyboard.press(action.key);
+        } catch (err) {
+          actionFindings.push({
+            severity: "error",
+            rule: "audit/action-failed",
+            file: fileLabel,
+            line: 0,
+            message: `${viewportTag}press action failed (key="${action.key}"): ${formatActionError(err)}`,
+          });
+        }
+        break;
+      }
+      case "wait": {
+        await page.waitForTimeout(action.ms);
+        break;
+      }
+      case "wait_selector": {
+        try {
+          await page.waitForSelector(action.selector, {
+            timeout: action.timeout_ms ?? 5000,
+          });
+        } catch (err) {
+          if (!action.optional) {
+            actionFindings.push({
+              severity: "error",
+              rule: "audit/action-failed",
+              file: fileLabel,
+              line: 0,
+              message: `${viewportTag}wait_selector action failed (selector="${action.selector}"): ${formatActionError(err)}`,
+            });
+          }
+        }
+        break;
+      }
+      case "theme": {
+        await page.emulateMedia({ colorScheme: action.mode });
+        await page.evaluate((mode) => {
+          document.documentElement.classList.toggle("dark", mode === "dark");
+          document.documentElement.setAttribute("data-theme", mode);
+        }, action.mode);
+        break;
+      }
+      case "evaluate": {
+        try {
+          await page.evaluate(action.script);
+        } catch (err) {
+          actionFindings.push({
+            severity: "error",
+            rule: "audit/action-failed",
+            file: fileLabel,
+            line: 0,
+            message: `${viewportTag}evaluate action failed: ${formatActionError(err)}`,
+          });
+        }
+        break;
+      }
+      default: {
+        const _exhaustive: never = action;
+        return _exhaustive;
+      }
+    }
+  }
+
+  return actionFindings;
+}
+
+interface AuditTask {
+  readonly routeName: string;
+  readonly targetUrl: string;
+  readonly viewport: ViewportPreset;
+  readonly screenshotPath: string;
+  readonly preWaitSelector?: string;
+  readonly postWaitSelector?: string;
+  readonly waitMs: number;
+  readonly actions: readonly AuditAction[];
+  readonly profileOverride?: string;
+  readonly ignoreRules: readonly string[];
+}
+
 export async function runAudit(options: {
   readonly manifestPath: string;
   readonly cwd: string;
@@ -527,6 +687,7 @@ export async function runAudit(options: {
   readonly viewports?: readonly ViewportPreset[];
   readonly storageState?: string;
   readonly profile?: string;
+  readonly concurrency?: number;
   readonly strictPublic: boolean;
 }): Promise<AuditResult> {
   const absManifest = resolve(options.cwd, options.manifestPath);
@@ -581,15 +742,109 @@ export async function runAudit(options: {
   const viewports: readonly ViewportPreset[] =
     options.viewports && options.viewports.length > 0 ? options.viewports : manifest.viewports;
 
-  const runs: AuditRunEntry[] = [];
-  const browser = await launchChromium();
-  try {
-    for (const route of manifest.routes) {
-      const targetUrl = resolveRouteUrl(route.url, manifestDir);
-      const safeRoute = sanitizeFileSegment(route.name);
+  const resolveTaskViewports = (
+    overrideVps: readonly ViewportPreset[] | undefined,
+  ): readonly ViewportPreset[] => {
+    if (overrideVps && overrideVps.length > 0) {
+      if (options.viewports && options.viewports.length > 0) {
+        return overrideVps.filter((vp) => options.viewports?.includes(vp));
+      }
+      return overrideVps;
+    }
+    return viewports;
+  };
 
-      for (const vp of viewports) {
-        const dims = VIEWPORT_DIMENSIONS[vp];
+  const tasks: AuditTask[] = [];
+  for (const route of manifest.routes) {
+    const targetUrl = resolveRouteUrl(route.url, manifestDir);
+    const safeRoute = sanitizeFileSegment(route.name);
+    const routeActions = route.actions ?? [];
+    const routeIgnoreRules = route.ignore_rules ?? [];
+
+    if (!route.states || route.states.length === 0) {
+      for (const vp of resolveTaskViewports(route.viewports)) {
+        tasks.push({
+          routeName: route.name,
+          targetUrl,
+          viewport: vp,
+          screenshotPath: join(screensDir, `${safeRoute}-${vp}.png`),
+          preWaitSelector: route.wait_selector,
+          waitMs: route.wait_ms ?? manifest.wait_ms,
+          actions: routeActions,
+          profileOverride: route.profile,
+          ignoreRules: routeIgnoreRules,
+        });
+      }
+    } else {
+      const hasDefaultState = route.states.some((s) => s.name === "default");
+      const captureDefault = route.capture_default !== false && !hasDefaultState;
+      if (captureDefault) {
+        for (const vp of resolveTaskViewports(route.viewports)) {
+          tasks.push({
+            routeName: route.name,
+            targetUrl,
+            viewport: vp,
+            screenshotPath: join(screensDir, `${safeRoute}-${vp}.png`),
+            preWaitSelector: route.wait_selector,
+            waitMs: route.wait_ms ?? manifest.wait_ms,
+            actions: routeActions,
+            profileOverride: route.profile,
+            ignoreRules: routeIgnoreRules,
+          });
+        }
+      }
+      for (const state of route.states) {
+        const safeState = sanitizeFileSegment(state.name);
+        const stateViewports = resolveTaskViewports(state.viewports ?? route.viewports);
+        const mergedIgnore = [...routeIgnoreRules, ...(state.ignore_rules ?? [])];
+        for (const vp of stateViewports) {
+          tasks.push({
+            routeName: `${route.name}/${state.name}`,
+            targetUrl,
+            viewport: vp,
+            screenshotPath: join(screensDir, `${safeRoute}--${safeState}-${vp}.png`),
+            preWaitSelector: route.wait_selector,
+            postWaitSelector: state.wait_selector,
+            waitMs: state.wait_ms ?? route.wait_ms ?? manifest.wait_ms,
+            actions: [...routeActions, ...state.actions],
+            profileOverride: state.profile ?? route.profile,
+            ignoreRules: mergedIgnore,
+          });
+        }
+      }
+    }
+  }
+
+  const requestedConcurrency = options.concurrency ?? manifest.concurrency ?? 4;
+  const concurrency = Math.max(1, Math.min(12, Math.floor(requestedConcurrency)));
+  const orderedResults: (AuditRunEntry | undefined)[] = new Array(tasks.length);
+  const browser = await launchChromium();
+
+  try {
+    let cursor = 0;
+    const workerCount = Math.min(concurrency, tasks.length);
+
+    const runWorker = async (): Promise<void> => {
+      while (cursor < tasks.length) {
+        const idx = cursor;
+        cursor += 1;
+        const task = tasks[idx];
+        if (!task) continue;
+
+        const dims = VIEWPORT_DIMENSIONS[task.viewport];
+        const overrides = resolveRouteOverrides(
+          task.targetUrl,
+          ctx.projectConfig,
+          task.profileOverride,
+          task.ignoreRules,
+        );
+        const taskSelected = selectProfile(
+          ctx,
+          options.profile ?? overrides.profile ?? manifest.profile,
+          "ui",
+        );
+        const taskBudget = resolveBudget(taskSelected.profile);
+
         const consoleErrors: string[] = [];
         const networkErrors: string[] = [];
         const browserCtx = await browser.newContext({
@@ -597,92 +852,126 @@ export async function runAudit(options: {
           deviceScaleFactor: 2,
           ...(storageStatePath ? { storageState: storageStatePath } : {}),
         });
-        if (initScriptContent) {
-          await browserCtx.addInitScript({ content: initScriptContent });
-        }
-        const page = await browserCtx.newPage();
 
-        page.on("console", (msg) => {
-          if (msg.type() === "error") {
-            consoleErrors.push(msg.text().slice(0, 180));
-          }
-        });
-        page.on("pageerror", (err) => {
-          consoleErrors.push(String(err).slice(0, 180));
-        });
-        page.on("requestfailed", (req) => {
-          const errText = req.failure()?.errorText ?? "";
-          if (!errText.includes("ERR_ABORTED")) {
-            networkErrors.push(`${req.url()} ${errText}`.trim());
-          }
-        });
-        page.on("response", (res) => {
-          if (res.status() >= 400) {
-            networkErrors.push(`${res.status()} ${res.url()}`);
-          }
-        });
-
-        let navResponse: Awaited<ReturnType<typeof page.goto>> = null;
         try {
-          navResponse = await page.goto(targetUrl, { waitUntil: "networkidle", timeout: 15000 });
-        } catch {
-          navResponse = await page.goto(targetUrl, { waitUntil: "load", timeout: 25000 });
-          await page.waitForTimeout(400);
+          if (initScriptContent) {
+            await browserCtx.addInitScript({ content: initScriptContent });
+          }
+          const page = await browserCtx.newPage();
+
+          page.on("console", (msg) => {
+            if (msg.type() === "error") {
+              consoleErrors.push(msg.text().slice(0, 180));
+            }
+          });
+          page.on("pageerror", (err) => {
+            consoleErrors.push(String(err).slice(0, 180));
+          });
+          page.on("requestfailed", (req) => {
+            const errText = req.failure()?.errorText ?? "";
+            if (!errText.includes("ERR_ABORTED")) {
+              networkErrors.push(`${req.url()} ${errText}`.trim());
+            }
+          });
+          page.on("response", (res) => {
+            if (res.status() >= 400) {
+              networkErrors.push(`${res.status()} ${res.url()}`);
+            }
+          });
+
+          let navResponse: Awaited<ReturnType<typeof page.goto>> = null;
+          try {
+            navResponse = await page.goto(task.targetUrl, {
+              waitUntil: "networkidle",
+              timeout: 15000,
+            });
+          } catch {
+            navResponse = await page.goto(task.targetUrl, { waitUntil: "load", timeout: 25000 });
+            await page.waitForTimeout(400);
+          }
+
+          if (task.preWaitSelector) {
+            await page.waitForSelector(task.preWaitSelector, { timeout: 10000 }).catch(() => {});
+          }
+
+          const viewportTag = `[${task.viewport} ${dims.width}x${dims.height}] `;
+          const actionFindings =
+            task.actions.length > 0
+              ? await executeAuditActions({
+                  page,
+                  actions: task.actions,
+                  fileLabel: task.routeName,
+                  viewportTag,
+                })
+              : [];
+
+          if (task.postWaitSelector) {
+            await page.waitForSelector(task.postWaitSelector, { timeout: 10000 }).catch(() => {});
+          }
+          if (task.waitMs > 0) {
+            await page.waitForTimeout(task.waitMs);
+          }
+
+          await page.screenshot({ path: task.screenshotPath, fullPage: false });
+
+          const evalCfg = buildBrowserEvalConfig(taskBudget, {
+            label: task.viewport,
+            width: dims.width,
+            height: dims.height,
+          });
+          const rawEval: unknown = await page.evaluate(evaluateDomInPage, evalCfg);
+          const parsedEval = RawBrowserEvalSchema.parse(rawEval);
+
+          const rawTelemetry: unknown = await page.evaluate(evaluateAuditTelemetryInPage);
+          const telemetry = AuditTelemetrySchema.parse(rawTelemetry);
+
+          const rawFindings: Finding[] = [...actionFindings];
+          const seenKeys = new Set<string>();
+          collectViewportFindings({
+            url: task.targetUrl,
+            fileLabel: task.routeName,
+            viewportTag,
+            navStatus: navResponse?.status() ?? null,
+            consoleErrors,
+            networkErrors,
+            parsedEval,
+            seenKeys,
+            allFindings: rawFindings,
+          });
+
+          const runFindings =
+            overrides.ignoreRules.size > 0
+              ? rawFindings.filter((f) => !overrides.ignoreRules.has(f.rule))
+              : rawFindings;
+
+          orderedResults[idx] = {
+            route: task.routeName,
+            url: task.targetUrl,
+            viewport: task.viewport,
+            width: dims.width,
+            height: dims.height,
+            screenshot: task.screenshotPath,
+            profile: taskSelected.profile.id,
+            ...(overrides.ignoreRules.size > 0
+              ? { ignored_rules: [...overrides.ignoreRules].sort() }
+              : {}),
+            findings: runFindings,
+            telemetry,
+          };
+        } finally {
+          await browserCtx.close();
         }
-
-        if (route.wait_selector) {
-          await page.waitForSelector(route.wait_selector, { timeout: 10000 }).catch(() => {});
-        }
-        if (manifest.wait_ms > 0) {
-          await page.waitForTimeout(manifest.wait_ms);
-        }
-
-        const screenshotPath = join(screensDir, `${safeRoute}-${vp}.png`);
-        await page.screenshot({ path: screenshotPath, fullPage: false });
-
-        const evalCfg = buildBrowserEvalConfig(budget, {
-          label: vp,
-          width: dims.width,
-          height: dims.height,
-        });
-        const rawEval: unknown = await page.evaluate(evaluateDomInPage, evalCfg);
-        const parsedEval = RawBrowserEvalSchema.parse(rawEval);
-
-        const rawTelemetry: unknown = await page.evaluate(evaluateAuditTelemetryInPage);
-        const telemetry = AuditTelemetrySchema.parse(rawTelemetry);
-
-        const runFindings: Finding[] = [];
-        const seenKeys = new Set<string>();
-        const viewportTag = `[${vp} ${dims.width}x${dims.height}] `;
-        collectViewportFindings({
-          url: targetUrl,
-          fileLabel: route.name,
-          viewportTag,
-          navStatus: navResponse?.status() ?? null,
-          consoleErrors,
-          networkErrors,
-          parsedEval,
-          seenKeys,
-          allFindings: runFindings,
-        });
-
-        runs.push({
-          route: route.name,
-          url: targetUrl,
-          viewport: vp,
-          width: dims.width,
-          height: dims.height,
-          screenshot: screenshotPath,
-          findings: runFindings,
-          telemetry,
-        });
-
-        await browserCtx.close();
       }
-    }
+    };
+
+    await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
   } finally {
     await browser.close();
   }
+
+  const runs: AuditRunEntry[] = orderedResults.filter(
+    (entry): entry is AuditRunEntry => entry !== undefined,
+  );
 
   const rollup = buildAuditRollup(runs);
   const suggestedRules = generateSuggestedRules(rollup, budget);

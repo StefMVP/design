@@ -2,7 +2,7 @@ import { existsSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { selectProfile } from "./context.ts";
-import { resolveDesignContext, runLintPlugins } from "./plugins.ts";
+import { resolveDesignContext, resolveRouteOverrides, runLintPlugins } from "./plugins.ts";
 import { type ResolvedBudget, resolveBudget, VIEWPORT_DIMENSIONS } from "./profiles.ts";
 import type { DomSnapshot, Finding, PluginOutcome, ViewportPreset } from "./schemas.ts";
 import { runStaticDirChecks } from "./ui-rules.ts";
@@ -55,11 +55,14 @@ function classifyTarget(target: string, cwd: string): LintTarget {
     const htmlPath = existsSync(idx) ? idx : existsSync(distIdx) ? distIdx : null;
     return { kind: "source-dir", dirPath: abs, htmlPath, repoRoot: abs };
   }
+  const fileDir = dirname(abs);
+  const repoRoot =
+    existsSync(join(fileDir, ".design")) || !existsSync(join(cwd, ".design")) ? fileDir : cwd;
   return {
     kind: "html-file",
     filePath: abs,
     url: pathToFileURL(abs).href,
-    repoRoot: dirname(abs),
+    repoRoot,
   };
 }
 
@@ -78,13 +81,15 @@ function resolveViewports(
     const label =
       width <= 480
         ? "mobile"
-        : width <= 900
-          ? "tablet"
-          : width <= 1120
-            ? "tablet-landscape"
-            : width <= 1360
-              ? "laptop"
-              : "desktop";
+        : height <= 450 && width <= 900
+          ? "mobile-landscape"
+          : width <= 900
+            ? "tablet"
+            : width <= 1120
+              ? "tablet-landscape"
+              : width <= 1360
+                ? "laptop"
+                : "desktop";
     return [{ label, width, height }];
   }
   return budget.viewports.map((label) => ({ label, ...VIEWPORT_DIMENSIONS[label] }));
@@ -105,7 +110,16 @@ export async function lintUi(options: {
     repoRoot: classified.repoRoot,
     strictPublic: options.strictPublic,
   });
-  const selected = selectProfile(ctx, options.profile, "ui");
+  const targetUrl =
+    classified.kind === "url"
+      ? classified.url
+      : classified.kind === "html-file"
+        ? classified.url
+        : classified.htmlPath
+          ? pathToFileURL(classified.htmlPath).href
+          : pathToFileURL(classified.dirPath).href;
+  const overrides = resolveRouteOverrides(targetUrl, ctx.projectConfig);
+  const selected = selectProfile(ctx, options.profile ?? overrides.profile, "ui");
   const budget = resolveBudget(selected.profile);
   const resolvedViewports = resolveViewports(
     options.viewports,
@@ -177,13 +191,18 @@ export async function lintUi(options: {
   });
   findings.push(...pluginRun.findings);
 
+  const filteredFindings =
+    overrides.ignoreRules.size > 0
+      ? findings.filter((f) => !overrides.ignoreRules.has(f.rule))
+      : findings;
+
   return {
     target: options.target,
     profile: selected.profile.id,
     viewports: resolvedViewports.map((v) => `${v.label}:${v.width}x${v.height}`),
     strict_public: ctx.strictPublic,
     snapshot,
-    findings,
+    findings: filteredFindings,
     plugins: pluginRun.outcomes,
   };
 }

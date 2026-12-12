@@ -83,13 +83,15 @@ export const TasteProfileAntiPatternsSchema = z.object({
   ban: z.array(z.string()).default([]),
 });
 
-export const VIEWPORT_PRESETS = [
+export const STANDARD_VIEWPORT_PRESETS = [
   "desktop",
   "laptop",
   "tablet-landscape",
   "tablet",
   "mobile",
 ] as const;
+
+export const VIEWPORT_PRESETS = [...STANDARD_VIEWPORT_PRESETS, "mobile-landscape"] as const;
 
 export const ViewportPresetSchema = z.enum(VIEWPORT_PRESETS);
 export type ViewportPreset = z.infer<typeof ViewportPresetSchema>;
@@ -137,12 +139,21 @@ export const ProjectPluginsSectionSchema = z
   })
   .default({ paths: [], org_paths: [], inline: {} });
 
+export const RouteOverrideSchema = z.object({
+  pattern: z.string().min(1),
+  profile: z.string().min(1).optional(),
+  ignore_rules: z.array(z.string().min(1)).default([]),
+  reason: z.string().min(1),
+});
+export type RouteOverride = z.infer<typeof RouteOverrideSchema>;
+
 export const DesignProjectConfigSchema = z
   .object({
     profile: z.string().min(1).optional(),
     strict_public: z.boolean().optional(),
     plugins: ProjectPluginsSectionSchema.optional(),
     rules: z.record(z.string(), z.unknown()).optional(),
+    route_overrides: z.array(RouteOverrideSchema).default([]),
   })
   .passthrough();
 export type DesignProjectConfig = z.infer<typeof DesignProjectConfigSchema>;
@@ -236,10 +247,92 @@ export const MediaManifestSchema = z.object({
 });
 export type MediaManifest = z.infer<typeof MediaManifestSchema>;
 
+export const AuditClickActionSchema = z.object({
+  kind: z.literal("click"),
+  selector: z.string().min(1).optional(),
+  role: z.string().min(1).optional(),
+  name: z.string().min(1).optional(),
+  text: z.string().min(1).optional(),
+  nth: z.number().int().nonnegative().optional(),
+  optional: z.boolean().optional(),
+});
+
+export const AuditFillActionSchema = z.object({
+  kind: z.literal("fill"),
+  selector: z.string().min(1),
+  value: z.string(),
+  optional: z.boolean().optional(),
+});
+
+export const AuditPressActionSchema = z.object({
+  kind: z.literal("press"),
+  key: z.string().min(1),
+});
+
+export const AuditWaitActionSchema = z.object({
+  kind: z.literal("wait"),
+  ms: z.number().int().nonnegative(),
+});
+
+export const AuditWaitSelectorActionSchema = z.object({
+  kind: z.literal("wait_selector"),
+  selector: z.string().min(1),
+  timeout_ms: z.number().int().positive().optional(),
+  optional: z.boolean().optional(),
+});
+
+export const AuditThemeActionSchema = z.object({
+  kind: z.literal("theme"),
+  mode: z.enum(["dark", "light"]),
+});
+
+export const AuditEvaluateActionSchema = z.object({
+  kind: z.literal("evaluate"),
+  script: z.string().min(1),
+});
+
+export const AuditActionSchema = z
+  .discriminatedUnion("kind", [
+    AuditClickActionSchema,
+    AuditFillActionSchema,
+    AuditPressActionSchema,
+    AuditWaitActionSchema,
+    AuditWaitSelectorActionSchema,
+    AuditThemeActionSchema,
+    AuditEvaluateActionSchema,
+  ])
+  .superRefine((action, ctx) => {
+    if (action.kind === "click" && !action.selector && !action.role && !action.text) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "click action requires at least one of selector, role, or text",
+      });
+    }
+  });
+export type AuditAction = z.infer<typeof AuditActionSchema>;
+
+export const AuditRouteStateSchema = z.object({
+  name: z.string().min(1),
+  actions: z.array(AuditActionSchema).default([]),
+  viewports: z.array(ViewportPresetSchema).min(1).optional(),
+  wait_selector: z.string().min(1).optional(),
+  wait_ms: z.number().int().nonnegative().optional(),
+  profile: z.string().min(1).optional(),
+  ignore_rules: z.array(z.string().min(1)).optional(),
+});
+export type AuditRouteState = z.infer<typeof AuditRouteStateSchema>;
+
 export const AuditRouteSchema = z.object({
   name: z.string().min(1),
   url: z.string().min(1),
   wait_selector: z.string().min(1).optional(),
+  wait_ms: z.number().int().nonnegative().optional(),
+  viewports: z.array(ViewportPresetSchema).min(1).optional(),
+  profile: z.string().min(1).optional(),
+  ignore_rules: z.array(z.string().min(1)).optional(),
+  actions: z.array(AuditActionSchema).optional(),
+  states: z.array(AuditRouteStateSchema).optional(),
+  capture_default: z.boolean().optional(),
 });
 export type AuditRoute = z.infer<typeof AuditRouteSchema>;
 
@@ -253,6 +346,7 @@ export const AuditManifestSchema = z.object({
   storage_state: z.string().min(1).optional(),
   init_script: z.string().min(1).optional(),
   wait_ms: z.number().int().nonnegative().default(400),
+  concurrency: z.number().int().min(1).max(12).optional(),
   routes: z.array(AuditRouteSchema).min(1),
 });
 export type AuditManifest = z.infer<typeof AuditManifestSchema>;
