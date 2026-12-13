@@ -354,6 +354,34 @@ export const AuditManifestSchema = z.object({
 });
 export type AuditManifest = z.infer<typeof AuditManifestSchema>;
 
+export const ProtoCalloutSideSchema = z.enum(["left", "right", "auto"]);
+export type ProtoCalloutSide = z.infer<typeof ProtoCalloutSideSchema>;
+
+export const ProtoCalloutKindSchema = z.enum(["added", "changed", "removed", "kept"]);
+export type ProtoCalloutKind = z.infer<typeof ProtoCalloutKindSchema>;
+
+export const ProtoCalloutSchema = z
+  .object({
+    num: z.number().int().positive().optional(),
+    selector: z.string().min(1).optional(),
+    x: z.number().finite().nonnegative().optional(),
+    y: z.number().finite().nonnegative().optional(),
+    side: ProtoCalloutSideSchema.default("auto"),
+    kind: ProtoCalloutKindSchema.default("changed"),
+    title: z.string().min(1),
+    body: z.string().min(1),
+  })
+  .superRefine((callout, ctx) => {
+    const hasCoords = callout.x !== undefined && callout.y !== undefined;
+    if (!callout.selector && !hasCoords) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "callout requires either 'selector' or both 'x' and 'y' coordinates",
+      });
+    }
+  });
+export type ProtoCallout = z.infer<typeof ProtoCalloutSchema>;
+
 export const ProtoFrameSchema = z.object({
   id: z
     .string()
@@ -371,6 +399,7 @@ export const ProtoFrameSchema = z.object({
   inject_css: z.string().min(1).optional(),
   inject_js: z.string().min(1).optional(),
   note: z.string().min(1).optional(),
+  callouts: z.array(ProtoCalloutSchema).default([]),
 });
 export type ProtoFrame = z.infer<typeof ProtoFrameSchema>;
 

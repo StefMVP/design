@@ -649,7 +649,11 @@ async function main(): Promise<void> {
             `Captured ${res.frames.length} frame(s) in ${res.out_dir}${res.board_html ? ` (board=${res.board_html})` : ""}\n`,
           );
           for (const f of res.frames) {
-            process.stdout.write(`  - ${f.id} (${f.width}x${f.height}): ${f.png}\n`);
+            const annSuffix = f.annotated_png ? ` (annotated=${f.annotated_png})` : "";
+            process.stdout.write(`  - ${f.id} (${f.width}x${f.height}): ${f.png}${annSuffix}\n`);
+            if (res.lint_ran && f.findings.length > 0) {
+              process.stdout.write(formatFindingsText(`frame:${f.id}`, f.findings));
+            }
           }
         }
         const lintFailed = res.lint_ran && res.frames.some((f) => hasErrors(f.findings));

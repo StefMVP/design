@@ -5,9 +5,28 @@ import { launchChromium } from "./browser.ts";
 import { selectProfile } from "./context.ts";
 import { resolveDesignContext } from "./plugins.ts";
 import { resolveBudget } from "./profiles.ts";
-import { type Finding, ProtoManifestSchema } from "./schemas.ts";
+import {
+  type Finding,
+  type ProtoCallout,
+  type ProtoCalloutKind,
+  ProtoManifestSchema,
+} from "./schemas.ts";
 import { collectViewportFindings, RawBrowserEvalSchema } from "./ui-rules.ts";
 import { buildBrowserEvalConfig, evaluateDomInPage } from "./ui-snapshot.ts";
+
+export const CALLOUT_RAIL_WIDTH = 310;
+
+export interface ResolvedProtoCallout {
+  readonly num: number;
+  readonly side: "left" | "right";
+  readonly kind: ProtoCalloutKind;
+  readonly title: string;
+  readonly body: string;
+  readonly tx: number;
+  readonly ty: number;
+  readonly card_y: number;
+  readonly anchored_by: "selector" | "fallback" | "coords";
+}
 
 export interface ProtoFrameResult {
   readonly id: string;
@@ -16,7 +35,10 @@ export interface ProtoFrameResult {
   readonly width: number;
   readonly height: number;
   readonly png: string;
+  readonly annotated_png: string | null;
+  readonly annotated_width: number | null;
   readonly note: string | null;
+  readonly callouts: readonly ResolvedProtoCallout[];
   readonly findings: readonly Finding[];
 }
 
@@ -37,6 +59,244 @@ interface BoardFramePayload {
   readonly height: number;
   readonly note: string | null;
   readonly dataUri: string;
+  readonly annotatedDataUri?: string | null;
+  readonly annotatedWidth?: number | null;
+  readonly annotatedHeight?: number | null;
+}
+
+const CALLOUT_KIND_STYLE: Readonly<
+  Record<
+    ProtoCalloutKind,
+    { readonly stroke: string; readonly bg: string; readonly fg: string; readonly label: string }
+  >
+> = {
+  removed: { stroke: "#dc2626", bg: "#fef2f2", fg: "#991b1b", label: "Removed" },
+  changed: { stroke: "#d97706", bg: "#fffbeb", fg: "#92400e", label: "Changed" },
+  added: { stroke: "#15803d", bg: "#f0fdf4", fg: "#166534", label: "Added" },
+  kept: { stroke: "#334155", bg: "#f8fafc", fg: "#334155", label: "Kept" },
+};
+
+function clampNum(v: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, v));
+}
+
+function estimateCalloutCardHeight(title: string, body: string): number {
+  const titleLines = Math.max(1, Math.ceil(title.length / 24));
+  const bodyLines = Math.max(1, Math.ceil(body.length / 36));
+  return Math.max(76, 26 + titleLines * 16 + bodyLines * 17 + 16);
+}
+
+interface RawAnchoredCallout {
+  readonly num: number;
+  readonly side: "left" | "right";
+  readonly kind: ProtoCalloutKind;
+  readonly title: string;
+  readonly body: string;
+  readonly tx: number;
+  readonly ty: number;
+  readonly anchored_by: "selector" | "fallback" | "coords";
+}
+
+function layoutRailCallouts(
+  items: readonly RawAnchoredCallout[],
+  frameHeight: number,
+  hasHeader: boolean,
+): ResolvedProtoCallout[] {
+  if (items.length === 0) return [];
+  const sorted = [...items].sort((a, b) => a.ty - b.ty || a.num - b.num);
+  const topBound = hasHeader ? 114 : 18;
+  const bottomBound = frameHeight - 14;
+  const gap = 14;
+
+  const placed: { item: RawAnchoredCallout; y: number; h: number }[] = [];
+  let cursor = topBound;
+  for (const item of sorted) {
+    const h = estimateCalloutCardHeight(item.title, item.body);
+    const ideal = Math.round(item.ty - 21);
+    const y = Math.max(cursor, ideal);
+    placed.push({ item, y, h });
+    cursor = y + h + gap;
+  }
+
+  // Pull up from bottom if last card overflows the frame height
+  const last = placed[placed.length - 1];
+  if (last && last.y + last.h > bottomBound) {
+    last.y = Math.max(topBound, bottomBound - last.h);
+    for (let i = placed.length - 2; i >= 0; i -= 1) {
+      const cur = placed[i];
+      const next = placed[i + 1];
+      if (!cur || !next) continue;
+      const maxY = next.y - gap - cur.h;
+      if (cur.y > maxY) {
+        cur.y = Math.max(topBound, maxY);
+      }
+    }
+  }
+
+  return placed.map(({ item, y }) => ({
+    num: item.num,
+    side: item.side,
+    kind: item.kind,
+    title: item.title,
+    body: item.body,
+    tx: item.tx,
+    ty: item.ty,
+    card_y: Math.round(y),
+    anchored_by: item.anchored_by,
+  }));
+}
+
+export function renderAnnotatedFrameHtml(options: {
+  readonly title: string;
+  readonly note: string | null;
+  readonly uiWidth: number;
+  readonly uiHeight: number;
+  readonly uiDataUri: string;
+  readonly callouts: readonly ResolvedProtoCallout[];
+}): { readonly html: string; readonly totalWidth: number } {
+  const { title, note, uiWidth, uiHeight, uiDataUri, callouts } = options;
+  const leftCalls = callouts.filter((c) => c.side === "left");
+  const rightCalls = callouts.filter((c) => c.side === "right");
+  const hasLeft = leftCalls.length > 0;
+  const hasRight = rightCalls.length > 0;
+  const totalWidth =
+    uiWidth + (hasLeft ? CALLOUT_RAIL_WIDTH : 0) + (hasRight ? CALLOUT_RAIL_WIDTH : 0);
+  const uiX0 = hasLeft ? CALLOUT_RAIL_WIDTH : 0;
+
+  const renderCards = (items: readonly ResolvedProtoCallout[]): string =>
+    items
+      .map((c) => {
+        const st = CALLOUT_KIND_STYLE[c.kind];
+        return `<div class="note-card" style="top:${c.card_y}px;border-left:3px solid ${st.stroke};">
+  <div class="note-head">
+    <span class="num-circle" style="background:${st.stroke};">${c.num}</span>
+    <span class="note-title">${escapeHtml(c.title)}</span>
+    <span class="note-kind" style="background:${st.bg};color:${st.fg};">${st.label}</span>
+  </div>
+  <div class="note-body">${escapeHtml(c.body)}</div>
+</div>`;
+      })
+      .join("\n");
+
+  const headerHtml = `<div class="rail-header">
+  <div class="rail-title">${escapeHtml(title)}</div>
+  ${note ? `<div class="rail-sub">${escapeHtml(note)}</div>` : ""}
+</div>`;
+
+  const leftRail = hasLeft
+    ? `<aside class="rail">${headerHtml}${renderCards(leftCalls)}</aside>`
+    : "";
+  const rightRail = hasRight
+    ? `<aside class="rail">${hasLeft ? "" : headerHtml}${renderCards(rightCalls)}</aside>`
+    : "";
+
+  const leaderParts: string[] = [];
+  let leftIdx = 0;
+  let rightIdx = 0;
+  for (const c of callouts) {
+    const st = CALLOUT_KIND_STYLE[c.kind];
+    const tx = uiX0 + c.tx;
+    const ty = c.ty;
+    const sy = c.card_y + 21;
+    let sx: number;
+    let elbowX: number;
+    if (c.side === "left") {
+      sx = CALLOUT_RAIL_WIDTH - 14;
+      elbowX = uiX0 - 4 - leftIdx * 4;
+      leftIdx += 1;
+    } else {
+      sx = uiX0 + uiWidth + 14;
+      elbowX = uiX0 + uiWidth + 4 + rightIdx * 4;
+      rightIdx += 1;
+    }
+    const d = `M ${sx} ${sy} L ${elbowX} ${sy} L ${elbowX} ${ty} L ${tx} ${ty}`;
+    leaderParts.push(
+      `<path d="${d}" fill="none" stroke="#ffffff" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round" opacity="0.9" />`,
+    );
+    leaderParts.push(
+      `<path d="${d}" fill="none" stroke="${st.stroke}" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" />`,
+    );
+    leaderParts.push(
+      `<circle cx="${tx}" cy="${ty}" r="5.5" fill="${st.stroke}" stroke="#ffffff" stroke-width="2" />`,
+    );
+  }
+
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>${escapeHtml(title)}</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  width: ${totalWidth}px;
+  height: ${uiHeight}px;
+  overflow: hidden;
+  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  color: #0f172a;
+  background: #f4f5f7;
+  position: relative;
+}
+.stage { position: relative; width: ${totalWidth}px; height: ${uiHeight}px; display: flex; }
+.ui-frame {
+  position: relative;
+  width: ${uiWidth}px;
+  height: ${uiHeight}px;
+  overflow: hidden;
+  background: #ffffff;
+  border-left: ${hasLeft ? "1px solid #cbd5e1" : "none"};
+  border-right: ${hasRight ? "1px solid #cbd5e1" : "none"};
+  flex-shrink: 0;
+}
+.ui-shot { display: block; width: ${uiWidth}px; height: ${uiHeight}px; }
+.rail {
+  position: relative;
+  width: ${CALLOUT_RAIL_WIDTH}px;
+  height: ${uiHeight}px;
+  background: #f8fafc;
+  padding: 18px 16px;
+  flex-shrink: 0;
+}
+.rail-header { padding-bottom: 12px; border-bottom: 1px solid #e2e8f0; margin-bottom: 12px; }
+.rail-title { font-size: 15px; font-weight: 700; color: #0f172a; line-height: 1.25; }
+.rail-sub { font-size: 11.5px; color: #64748b; margin-top: 4px; line-height: 1.4; }
+.note-card {
+  position: absolute; left: 14px; right: 14px;
+  background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px;
+  padding: 10px 11px 10px 12px; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+.note-head { display: flex; align-items: center; gap: 7px; margin-bottom: 4px; }
+.num-circle {
+  width: 22px; height: 22px; border-radius: 999px;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 12px; font-weight: 800; color: #ffffff; flex-shrink: 0;
+}
+.note-title { font-size: 12.5px; font-weight: 700; color: #0f172a; line-height: 1.25; }
+.note-kind {
+  margin-left: auto; font-size: 10px; font-weight: 700;
+  padding: 1px 6px; border-radius: 999px; white-space: nowrap;
+}
+.note-body { font-size: 11.5px; color: #475569; line-height: 1.42; padding-left: 29px; }
+.leaders {
+  position: absolute; inset: 0;
+  width: ${totalWidth}px; height: ${uiHeight}px;
+  pointer-events: none; z-index: 80;
+}
+</style>
+</head>
+<body>
+<div class="stage">
+  ${leftRail}
+  <div class="ui-frame">
+    <img class="ui-shot" src="${uiDataUri}" alt="${escapeHtml(title)}" width="${uiWidth}" height="${uiHeight}" />
+  </div>
+  ${rightRail}
+  <svg class="leaders" viewBox="0 0 ${totalWidth} ${uiHeight}" xmlns="http://www.w3.org/2000/svg">${leaderParts.join("")}</svg>
+</div>
+</body>
+</html>`;
+
+  return { html, totalWidth };
 }
 
 function resolveTargetUrl(rawUrl: string, manifestDir: string): string {
@@ -207,20 +467,26 @@ body { background: var(--canvas); color: var(--ink); font: 13px/1.4 var(--font);
       document.body.textContent = "No frame with id \\"" + soloId + "\\".";
       return;
     }
+    var soloShowAnn = Boolean(target.annotatedDataUri) && new URLSearchParams(window.location.search).get("annotations") !== "0";
+    var soloW = soloShowAnn && target.annotatedWidth ? target.annotatedWidth : target.width;
+    var soloH = soloShowAnn && target.annotatedHeight ? target.annotatedHeight : target.height;
     var wrap = document.createElement("div");
     wrap.className = "pb-solo-wrap";
     wrap.setAttribute("data-solo-id", target.id);
-    wrap.style.width = target.width + "px";
-    wrap.style.height = target.height + "px";
+    wrap.style.width = soloW + "px";
+    wrap.style.height = soloH + "px";
     var img = document.createElement("img");
-    img.src = target.dataUri;
+    img.src = soloShowAnn && target.annotatedDataUri ? target.annotatedDataUri : target.dataUri;
     img.alt = target.name;
-    img.width = target.width;
-    img.height = target.height;
+    img.width = soloW;
+    img.height = soloH;
     wrap.appendChild(img);
     document.body.appendChild(wrap);
     return;
   }
+
+  var hasAnnotated = frames.some(function (f) { return Boolean(f.annotatedDataUri); });
+  var showAnnotations = hasAnnotated;
 
   var topbar = document.createElement("header");
   topbar.className = "pb-topbar";
@@ -236,7 +502,7 @@ body { background: var(--canvas); color: var(--ink); font: 13px/1.4 var(--font);
   var viewport = document.createElement("div");
   viewport.className = "pb-viewport";
   viewport.tabIndex = 0;
-  viewport.setAttribute("aria-label", "Prototype board. Drag to pan, Ctrl+wheel to zoom, 1 fits all, 0 resets.");
+  viewport.setAttribute("aria-label", "Prototype board. Drag to pan, Ctrl+wheel to zoom, 1 fits all, 0 resets, A toggles annotations.");
   var world = document.createElement("div");
   world.className = "pb-world";
   viewport.appendChild(world);
@@ -244,22 +510,70 @@ body { background: var(--canvas); color: var(--ink); font: 13px/1.4 var(--font);
   document.body.appendChild(topbar);
   document.body.appendChild(viewport);
 
+  function frameDims(f) {
+    if (showAnnotations && f.annotatedDataUri) {
+      return {
+        w: f.annotatedWidth || f.baseWidth || f.width,
+        h: f.annotatedHeight || f.baseHeight || f.height,
+        src: f.annotatedDataUri
+      };
+    }
+    return { w: f.baseWidth || f.width, h: f.baseHeight || f.height, src: f.dataUri };
+  }
+
   var placed = [];
-  var cx = 0;
-  var cy = 0;
-  var rowH = 0;
   for (var i = 0; i < frames.length; i += 1) {
     var f = frames[i];
-    if (cx > 0 && cx + f.width > ROW_MAX) {
-      cx = 0;
-      cy += rowH + GAP_Y;
-      rowH = 0;
-    }
-    var item = { id: f.id, name: f.name, width: f.width, height: f.height, note: f.note, dataUri: f.dataUri, x: cx, y: cy };
-    placed.push(item);
-    cx += f.width + GAP_X;
-    if (f.height > rowH) rowH = f.height;
+    var dims = frameDims(f);
+    placed.push({
+      id: f.id,
+      name: f.name,
+      baseWidth: f.width,
+      baseHeight: f.height,
+      width: dims.w,
+      height: dims.h,
+      note: f.note,
+      dataUri: f.dataUri,
+      annotatedDataUri: f.annotatedDataUri || null,
+      annotatedWidth: f.annotatedWidth || null,
+      annotatedHeight: f.annotatedHeight || null,
+      x: 0,
+      y: 0
+    });
   }
+
+  function layoutPlaced() {
+    var cx = 0;
+    var cy = 0;
+    var rowH = 0;
+    for (var p = 0; p < placed.length; p += 1) {
+      var it = placed[p];
+      var d = frameDims(it);
+      it.width = d.w;
+      it.height = d.h;
+      if (cx > 0 && cx + it.width > ROW_MAX) {
+        cx = 0;
+        cy += rowH + GAP_Y;
+        rowH = 0;
+      }
+      it.x = cx;
+      it.y = cy;
+      cx += it.width + GAP_X;
+      if (it.height > rowH) rowH = it.height;
+      if (it.el) {
+        it.el.style.setProperty("--fw", String(it.width));
+        it.el.style.transform = "translate(" + it.x + "px," + it.y + "px)";
+        it.headEl.title = it.name + " (" + it.width + "x" + it.height + ")";
+        it.dimEl.textContent = it.width + "x" + it.height;
+        it.frameEl.style.width = it.width + "px";
+        it.frameEl.style.height = it.height + "px";
+        it.imgEl.src = d.src;
+        it.imgEl.width = it.width;
+        it.imgEl.height = it.height;
+      }
+    }
+  }
+  layoutPlaced();
 
   for (var j = 0; j < placed.length; j += 1) {
     (function (it) {
@@ -298,7 +612,7 @@ body { background: var(--canvas); color: var(--ink); font: 13px/1.4 var(--font);
       frameEl.style.width = it.width + "px";
       frameEl.style.height = it.height + "px";
       var im = document.createElement("img");
-      im.src = it.dataUri;
+      im.src = frameDims(it).src;
       im.alt = it.name;
       im.width = it.width;
       im.height = it.height;
@@ -326,6 +640,10 @@ body { background: var(--canvas); color: var(--ink); font: 13px/1.4 var(--font);
 
       world.appendChild(sec);
       it.el = sec;
+      it.headEl = head;
+      it.dimEl = dim;
+      it.frameEl = frameEl;
+      it.imgEl = im;
     })(placed[j]);
   }
 
@@ -354,6 +672,25 @@ body { background: var(--canvas); color: var(--ink); font: 13px/1.4 var(--font);
   mkBtn("+", "Zoom in", function () { zoomCenter(1.25); });
   mkBtn("Fit", "Fit all frames", fitAll);
   mkBtn("Reset", "Reset view", resetView);
+  var annBtn = null;
+  function updateAnnBtn() {
+    if (!annBtn) return;
+    annBtn.textContent = showAnnotations ? "Annotations: On [A]" : "Annotations: Off [A]";
+    annBtn.setAttribute("aria-pressed", showAnnotations ? "true" : "false");
+    world.setAttribute("data-annotations", showAnnotations ? "on" : "off");
+  }
+  function toggleAnnotations() {
+    if (!hasAnnotated) return;
+    showAnnotations = !showAnnotations;
+    layoutPlaced();
+    updateAnnBtn();
+    fitAll();
+  }
+  if (hasAnnotated) {
+    annBtn = mkBtn("Annotations: On [A]", "Toggle callout annotations (A)", toggleAnnotations);
+    annBtn.setAttribute("data-toggle-annotations", "true");
+    updateAnnBtn();
+  }
   document.body.appendChild(controls);
 
   function renderCam() {
@@ -455,7 +792,8 @@ body { background: var(--canvas); color: var(--ink); font: 13px/1.4 var(--font);
     }
   }, { passive: false });
 
-  viewport.addEventListener("keydown", function (e) {
+  function handleKey(e) {
+    if (e.target instanceof Element && e.target.closest("input, textarea, select")) return;
     var step = e.shiftKey ? 240 : 60;
     if (e.key === "ArrowLeft") { e.preventDefault(); setCam(cam.x + step, cam.y, cam.z); }
     else if (e.key === "ArrowRight") { e.preventDefault(); setCam(cam.x - step, cam.y, cam.z); }
@@ -465,6 +803,14 @@ body { background: var(--canvas); color: var(--ink); font: 13px/1.4 var(--font);
     else if (e.key === "-") { e.preventDefault(); zoomCenter(1 / 1.25); }
     else if (e.key === "1") { e.preventDefault(); fitAll(); }
     else if (e.key === "0") { e.preventDefault(); resetView(); }
+    else if (e.key === "a" || e.key === "A") { e.preventDefault(); toggleAnnotations(); }
+  }
+  viewport.addEventListener("keydown", handleKey);
+  document.addEventListener("keydown", function (e) {
+    if (e.target === viewport) return;
+    if (e.key === "a" || e.key === "A") {
+      handleKey(e);
+    }
   });
 
   fitAll();
@@ -609,8 +955,9 @@ export async function runProto(options: {
         await page.waitForTimeout(frame.wait_ms);
       }
 
+      const shouldLint = options.lint || frame.callouts.length > 0;
       const findings: Finding[] = [];
-      if (options.lint) {
+      if (shouldLint) {
         const label =
           frame.width <= 480
             ? "mobile"
@@ -642,9 +989,115 @@ export async function runProto(options: {
         });
       }
 
+      // Resolve callout anchors from the live pure UI DOM before compositing rails
+      const rawAnchored: RawAnchoredCallout[] = [];
+      for (let idx = 0; idx < frame.callouts.length; idx += 1) {
+        const callout: ProtoCallout | undefined = frame.callouts[idx];
+        if (!callout) continue;
+        const num = callout.num ?? idx + 1;
+        let tx = 0;
+        let ty = 0;
+        let side: "left" | "right" = "right";
+        let anchoredBy: "selector" | "fallback" | "coords" = "coords";
+
+        if (callout.selector) {
+          const loc = page.locator(callout.selector).first();
+          const hasMatch = (await loc.count().catch(() => 0)) > 0;
+          const box = hasMatch ? await loc.boundingBox({ timeout: 500 }).catch(() => null) : null;
+          if (box && (box.width > 0 || box.height > 0)) {
+            const centerX = box.x + box.width / 2;
+            const centerY = box.y + box.height / 2;
+            side =
+              callout.side === "auto"
+                ? centerX < frame.width / 2
+                  ? "left"
+                  : "right"
+                : callout.side;
+            const edgeX = side === "left" ? box.x : box.x + box.width;
+            tx = Math.round(clampNum(edgeX, 4, frame.width - 4));
+            ty = Math.round(clampNum(centerY, 8, frame.height - 8));
+            anchoredBy = "selector";
+          } else if (callout.x !== undefined && callout.y !== undefined) {
+            side =
+              callout.side === "auto"
+                ? callout.x < frame.width / 2
+                  ? "left"
+                  : "right"
+                : callout.side;
+            tx = Math.round(clampNum(callout.x, 4, frame.width - 4));
+            ty = Math.round(clampNum(callout.y, 8, frame.height - 8));
+            anchoredBy = "fallback";
+          } else {
+            throw new Error(
+              `Proto frame '${frame.id}' callout #${num} ("${callout.title}") selector "${callout.selector}" matched no visible element and has no fallback x/y`,
+            );
+          }
+        } else if (callout.x !== undefined && callout.y !== undefined) {
+          side =
+            callout.side === "auto"
+              ? callout.x < frame.width / 2
+                ? "left"
+                : "right"
+              : callout.side;
+          tx = Math.round(clampNum(callout.x, 4, frame.width - 4));
+          ty = Math.round(clampNum(callout.y, 8, frame.height - 8));
+          anchoredBy = "coords";
+        }
+
+        rawAnchored.push({
+          num,
+          side,
+          kind: callout.kind,
+          title: callout.title,
+          body: callout.body,
+          tx,
+          ty,
+          anchored_by: anchoredBy,
+        });
+      }
+
       const pngPath = join(framesDir, `${frame.id}.png`);
       await page.screenshot({ path: pngPath, fullPage: false });
       const pngBase64 = readFileSync(pngPath).toString("base64");
+      const pureDataUri = `data:image/png;base64,${pngBase64}`;
+
+      await browserCtx.close();
+
+      let annotatedPngPath: string | null = null;
+      let annotatedWidth: number | null = null;
+      let annotatedDataUri: string | null = null;
+      let resolvedCallouts: ResolvedProtoCallout[] = [];
+
+      if (rawAnchored.length > 0) {
+        const leftRaw = rawAnchored.filter((c) => c.side === "left");
+        const rightRaw = rawAnchored.filter((c) => c.side === "right");
+        const hasLeft = leftRaw.length > 0;
+        const leftResolved = layoutRailCallouts(leftRaw, frame.height, hasLeft);
+        const rightResolved = layoutRailCallouts(rightRaw, frame.height, !hasLeft);
+        resolvedCallouts = [...leftResolved, ...rightResolved].sort((a, b) => a.num - b.num);
+
+        const rendered = renderAnnotatedFrameHtml({
+          title: frame.name,
+          note: frame.note ?? null,
+          uiWidth: frame.width,
+          uiHeight: frame.height,
+          uiDataUri: pureDataUri,
+          callouts: resolvedCallouts,
+        });
+        annotatedWidth = rendered.totalWidth;
+
+        const annCtx = await browser.newContext({
+          viewport: { width: rendered.totalWidth, height: frame.height },
+          deviceScaleFactor: 2,
+        });
+        const annPage = await annCtx.newPage();
+        await annPage.setContent(rendered.html, { waitUntil: "load" });
+        annotatedPngPath = join(framesDir, `${frame.id}-annotated.png`);
+        await annPage.screenshot({ path: annotatedPngPath, fullPage: false });
+        const annBase64 = readFileSync(annotatedPngPath).toString("base64");
+        annotatedDataUri = `data:image/png;base64,${annBase64}`;
+        await annCtx.close();
+      }
 
       frameResults.push({
         id: frame.id,
@@ -653,7 +1106,10 @@ export async function runProto(options: {
         width: frame.width,
         height: frame.height,
         png: pngPath,
+        annotated_png: annotatedPngPath,
+        annotated_width: annotatedWidth,
         note: frame.note ?? null,
+        callouts: resolvedCallouts,
         findings,
       });
 
@@ -663,10 +1119,11 @@ export async function runProto(options: {
         width: frame.width,
         height: frame.height,
         note: frame.note ?? null,
-        dataUri: `data:image/png;base64,${pngBase64}`,
+        dataUri: pureDataUri,
+        annotatedDataUri,
+        annotatedWidth,
+        annotatedHeight: annotatedDataUri ? frame.height : null,
       });
-
-      await browserCtx.close();
     }
   } finally {
     await browser.close();
@@ -684,13 +1141,14 @@ export async function runProto(options: {
   }
 
   const protoJsonPath = join(outDir, "proto.json");
+  const lintRan = options.lint || manifest.frames.some((f) => f.callouts.length > 0);
   const result: ProtoResult = {
     manifest: absManifest,
     title: manifest.title,
     out_dir: outDir,
     board_html: boardHtmlPath,
     proto_json: protoJsonPath,
-    lint_ran: options.lint,
+    lint_ran: lintRan,
     frames: frameResults,
   };
   writeFileSync(protoJsonPath, `${JSON.stringify(result, null, 2)}\n`, "utf8");

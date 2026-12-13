@@ -269,11 +269,30 @@ figure.media-block figcaption { margin-top: 6px; font-size: 13px; color: var(--m
 .video-controls { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 13px; color: var(--muted); }
 .video-controls select { font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--rule); border-radius: var(--radius); padding: 4px 8px; min-height: 28px; }
 .compare-note { color: var(--muted); font-size: 13px; margin: 0 0 10px; }
-.compare-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin: 0 0 20px; }
+.compare-block { margin: 0 0 24px; }
+.compare-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 0 0 10px; }
+.compare-tabs { display: inline-flex; gap: 2px; padding: 2px; background: var(--surface); border: 1px solid var(--rule); border-radius: var(--radius); }
+.compare-tab { border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 12.5px; font-weight: 500; padding: 5px 12px; border-radius: 4px; cursor: pointer; min-height: 28px; }
+.compare-tab:hover { color: var(--ink); }
+.compare-tab[aria-pressed="true"] { background: var(--bg); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06); }
+.compare-hint { font-size: 12px; color: var(--muted); }
+.compare-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin: 0; }
+.compare-grid[data-mode="before"], .compare-grid[data-mode="after"] { grid-template-columns: 1fr; }
+.compare-grid[data-mode="before"] .compare-pane[data-role="after"], .compare-grid[data-mode="after"] .compare-pane[data-role="before"] { display: none; }
 .compare-pane { margin: 0; padding: 12px; background: var(--surface); border: 1px solid var(--rule); border-radius: var(--radius); }
 .compare-label { font-size: 13px; font-weight: 600; color: var(--ink); margin: 0 0 8px; }
 .compare-pane img { display: block; width: 100%; height: auto; }
+.compare-pane img[data-zoomable] { cursor: zoom-in; }
 @media (max-width: 720px) { .compare-grid { grid-template-columns: 1fr; } }
+.report-lightbox { position: fixed; inset: 0; z-index: 9999; display: flex; align-items: center; justify-content: center; padding: 20px; background: rgba(22, 24, 29, 0.84); overflow: auto; }
+.report-lightbox[hidden] { display: none; }
+.report-lightbox-panel { background: var(--bg); border: 1px solid var(--rule); border-radius: var(--radius); max-width: calc(100vw - 40px); width: max-content; overflow: hidden; box-shadow: 0 12px 36px rgba(0, 0, 0, 0.28); }
+.report-lightbox-bar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--rule); background: var(--surface); font-size: 13px; }
+.report-lightbox-caption { font-weight: 600; color: var(--ink); margin-right: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.report-lightbox-btn { border: 1px solid var(--rule); background: var(--bg); color: var(--ink); font: inherit; font-size: 12px; font-weight: 500; padding: 4px 10px; border-radius: 4px; cursor: pointer; min-height: 28px; }
+.report-lightbox-body { overflow: auto; max-height: calc(100vh - 96px); background: var(--bg); padding: 8px; }
+.report-lightbox-body img { display: block; max-width: calc(100vw - 60px); width: auto; height: auto; border: 0; border-radius: 0; cursor: zoom-in; }
+.report-lightbox[data-zoom="native"] .report-lightbox-body img { max-width: none; cursor: zoom-out; }
 .profile-walkthrough { display: flex; flex-direction: column; gap: 28px; }
 .walkthrough-step { padding-top: 20px; border-top: 1px solid var(--rule); }
 .walkthrough-step:first-of-type { padding-top: 0; border-top: 0; }
@@ -489,6 +508,7 @@ interface RenderState {
   readonly specDir: string;
   embeddedImages: number;
   videoCount: number;
+  compareCount: number;
 }
 
 function renderCallout(callout: CalloutObject): string {
@@ -604,6 +624,8 @@ function renderInnerBlock(block: InnerBlock, state: RenderState, headingLevel: 2
       return `${renderHeading(block.heading, headingLevel)}<figure class="media-block"><img src="${dataUri}" alt="${escapeHtml(block.alt)}"${wAttr}${hAttr} />${capHtml}</figure>`;
     }
     case "compare": {
+      state.compareCount += 1;
+      const compareId = `report-compare-${state.compareCount}`;
       const beforeUri = embedImageSource(block.before.src, state.specDir);
       const afterUri = embedImageSource(block.after.src, state.specDir);
       state.embeddedImages += 2;
@@ -613,9 +635,19 @@ function renderInnerBlock(block: InnerBlock, state: RenderState, headingLevel: 2
       return [
         renderHeading(block.heading, headingLevel),
         noteHtml,
-        `<div class="compare-grid">`,
-        `<figure class="compare-pane"><figcaption class="compare-label">${escapeHtml(beforeLabel)}</figcaption><img src="${beforeUri}" alt="${escapeHtml(block.before.alt)}" /></figure>`,
-        `<figure class="compare-pane"><figcaption class="compare-label">${escapeHtml(afterLabel)}</figcaption><img src="${afterUri}" alt="${escapeHtml(block.after.alt)}" /></figure>`,
+        `<div class="compare-block" data-compare-id="${compareId}">`,
+        `<div class="compare-bar">`,
+        `<div class="compare-tabs" role="group" aria-label="Comparison view mode">`,
+        `<button type="button" class="compare-tab" data-compare-mode="before" aria-pressed="false">Before</button>`,
+        `<button type="button" class="compare-tab" data-compare-mode="after" aria-pressed="false">After</button>`,
+        `<button type="button" class="compare-tab" data-compare-mode="side-by-side" aria-pressed="true">Side-by-Side</button>`,
+        `</div>`,
+        `<span class="compare-hint">Click image to zoom 1:1</span>`,
+        `</div>`,
+        `<div class="compare-grid" data-mode="side-by-side">`,
+        `<figure class="compare-pane" data-role="before"><figcaption class="compare-label">${escapeHtml(beforeLabel)}</figcaption><img src="${beforeUri}" alt="${escapeHtml(block.before.alt)}" data-zoomable="true" data-zoom-label="${escapeHtml(beforeLabel)}" /></figure>`,
+        `<figure class="compare-pane" data-role="after"><figcaption class="compare-label">${escapeHtml(afterLabel)}</figcaption><img src="${afterUri}" alt="${escapeHtml(block.after.alt)}" data-zoomable="true" data-zoom-label="${escapeHtml(afterLabel)}" /></figure>`,
+        `</div>`,
         `</div>`,
       ].join("\n");
     }
@@ -715,6 +747,103 @@ const VIDEO_SPEED_SCRIPT = `<script>
 })();
 </script>`;
 
+const COMPARE_LIGHTBOX_HTML = `<div class="report-lightbox" id="report-lightbox" role="dialog" aria-modal="true" aria-label="Image zoom preview" data-zoom="fit" hidden>
+  <div class="report-lightbox-panel" id="report-lightbox-panel">
+    <div class="report-lightbox-bar">
+      <span class="report-lightbox-caption" id="report-lightbox-caption"></span>
+      <button type="button" class="report-lightbox-btn" id="report-lightbox-zoom" aria-label="Toggle 1:1 native zoom">1:1 Native</button>
+      <button type="button" class="report-lightbox-btn" id="report-lightbox-close" aria-label="Close zoom preview">Close</button>
+    </div>
+    <div class="report-lightbox-body" id="report-lightbox-body"></div>
+  </div>
+</div>`;
+
+const COMPARE_LIGHTBOX_SCRIPT = `<script>
+(function () {
+  var blocks = document.querySelectorAll(".compare-block");
+  for (var i = 0; i < blocks.length; i += 1) {
+    (function (block) {
+      var grid = block.querySelector(".compare-grid");
+      var tabs = block.querySelectorAll(".compare-tab[data-compare-mode]");
+      if (!grid || !tabs.length) return;
+      for (var t = 0; t < tabs.length; t += 1) {
+        (function (btn) {
+          btn.addEventListener("click", function () {
+            var mode = btn.getAttribute("data-compare-mode") || "side-by-side";
+            grid.setAttribute("data-mode", mode);
+            for (var k = 0; k < tabs.length; k += 1) {
+              tabs[k].setAttribute("aria-pressed", tabs[k] === btn ? "true" : "false");
+            }
+          });
+        })(tabs[t]);
+      }
+    })(blocks[i]);
+  }
+
+  var lb = document.getElementById("report-lightbox");
+  var panel = document.getElementById("report-lightbox-panel");
+  var body = document.getElementById("report-lightbox-body");
+  var caption = document.getElementById("report-lightbox-caption");
+  var zoomBtn = document.getElementById("report-lightbox-zoom");
+  var closeBtn = document.getElementById("report-lightbox-close");
+  if (!lb || !panel || !body || !caption || !zoomBtn || !closeBtn) return;
+
+  function setZoomMode(mode) {
+    lb.setAttribute("data-zoom", mode);
+    zoomBtn.textContent = mode === "native" ? "Fit Width" : "1:1 Native";
+  }
+
+  function closeLightbox() {
+    lb.hidden = true;
+    body.textContent = "";
+  }
+
+  function openLightbox(img) {
+    body.textContent = "";
+    var clone = document.createElement("img");
+    clone.src = img.src;
+    clone.alt = img.alt || "";
+    clone.addEventListener("click", function () {
+      var next = lb.getAttribute("data-zoom") === "native" ? "fit" : "native";
+      setZoomMode(next);
+    });
+    body.appendChild(clone);
+    caption.textContent = img.getAttribute("data-zoom-label") || img.alt || "Preview";
+    setZoomMode("fit");
+
+    if (window.parent && window.parent !== window && window.innerHeight > 1100) {
+      var rect = img.getBoundingClientRect();
+      var topOffset = Math.max(16, Math.min(Math.round(rect.top + window.scrollY - 40), Math.max(16, document.documentElement.scrollHeight - 480)));
+      lb.style.alignItems = "flex-start";
+      panel.style.marginTop = topOffset + "px";
+    } else {
+      lb.style.alignItems = "center";
+      panel.style.marginTop = "0px";
+    }
+    lb.hidden = false;
+  }
+
+  var zoomables = document.querySelectorAll("img[data-zoomable]");
+  for (var z = 0; z < zoomables.length; z += 1) {
+    (function (img) {
+      img.addEventListener("click", function () { openLightbox(img); });
+    })(zoomables[z]);
+  }
+
+  zoomBtn.addEventListener("click", function () {
+    var next = lb.getAttribute("data-zoom") === "native" ? "fit" : "native";
+    setZoomMode(next);
+  });
+  closeBtn.addEventListener("click", closeLightbox);
+  lb.addEventListener("click", function (e) {
+    if (e.target === lb) closeLightbox();
+  });
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape" && !lb.hidden) closeLightbox();
+  });
+})();
+</script>`;
+
 export function renderReportHtml(options: {
   readonly spec: ReportSpec;
   readonly specDir: string;
@@ -726,6 +855,7 @@ export function renderReportHtml(options: {
     specDir,
     embeddedImages: 0,
     videoCount: 0,
+    compareCount: 0,
   };
 
   const timestamp = spec.timestamp ?? defaultTimestampUtc();
@@ -765,8 +895,12 @@ export function renderReportHtml(options: {
 
   const mainClass = isWalkthrough ? "wrap profile-walkthrough" : "wrap";
 
-  const scripts =
-    state.videoCount > 0 ? `${VIDEO_SPEED_SCRIPT}\n${FOLIO_RESIZE_SCRIPT}` : FOLIO_RESIZE_SCRIPT;
+  const scriptParts: string[] = [];
+  if (state.videoCount > 0) scriptParts.push(VIDEO_SPEED_SCRIPT);
+  if (state.compareCount > 0) scriptParts.push(COMPARE_LIGHTBOX_SCRIPT);
+  scriptParts.push(FOLIO_RESIZE_SCRIPT);
+  const scripts = scriptParts.join("\n");
+  const lightboxHtml = state.compareCount > 0 ? `\n${COMPARE_LIGHTBOX_HTML}` : "";
 
   const html = `<!doctype html>
 <html lang="en">
@@ -787,7 +921,7 @@ ${REPORT_BUILD_SUPPLEMENT_CSS}
 </header>
 <main class="${mainClass}">
 ${bodyParts.join("\n")}
-</main>
+</main>${lightboxHtml}
 ${scripts}
 </body>
 </html>
