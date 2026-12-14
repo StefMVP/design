@@ -15,7 +15,6 @@ export type BudgetFlag =
   | "tabular-nums"
   | "no-kpi-card-row"
   | "no-decorative-header-photo"
-  | "no-caption-slop"
   | "require-structural-visual"
   | "no-eyebrows"
   | "no-left-sidebar"
@@ -72,7 +71,6 @@ export const CORE_PROFILES: ReadonlyMap<string, TasteProfile> = new Map<string, 
         tabular_nums: true,
         no_kpi_card_row: true,
         no_decorative_header_photo: true,
-        no_caption_slop: true,
         no_eyebrows: true,
       },
     },
@@ -112,7 +110,6 @@ export const CORE_PROFILES: ReadonlyMap<string, TasteProfile> = new Map<string, 
         tabular_nums: true,
         no_kpi_card_row: true,
         no_decorative_header_photo: true,
-        no_caption_slop: true,
         no_eyebrows: true,
       },
     },
@@ -156,7 +153,6 @@ export const CORE_PROFILES: ReadonlyMap<string, TasteProfile> = new Map<string, 
         tabular_nums: true,
         no_kpi_card_row: true,
         no_decorative_header_photo: true,
-        no_caption_slop: true,
         no_eyebrows: true,
       },
     },
@@ -193,7 +189,6 @@ export const CORE_PROFILES: ReadonlyMap<string, TasteProfile> = new Map<string, 
         max_copy_words: 25,
         no_kpi_card_row: true,
         no_eyebrows: true,
-        no_caption_slop: true,
       },
     },
   ],
@@ -215,7 +210,6 @@ export function resolveBudget(profile: TasteProfile): ResolvedBudget {
   if (readBoolBudget(b, "no_decorative_header_photo", profile.mode !== "editorial")) {
     flags.add("no-decorative-header-photo");
   }
-  if (readBoolBudget(b, "no_caption_slop", true)) flags.add("no-caption-slop");
   if (readBoolBudget(b, "require_structural_visual", profile.mode === "report")) {
     flags.add("require-structural-visual");
   }

@@ -3,6 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { z } from "zod";
+import { resolveBudget } from "../src/profiles.ts";
 import { FindingSchema, TasteProfileSchema } from "../src/schemas.ts";
 
 const BIN = resolve(import.meta.dir, "..", "bin", "design");
@@ -318,5 +319,32 @@ allow_treg_domain_media = true
     expect(parsed.id).toBe("ops-sample");
     expect(parsed.mode).toBe("domain-media");
     expect(parsed.brand?.official_logo_svg).toBe("/assets/logo.svg");
+  });
+
+  test("legacy profile TOML setting no_caption_slop parses cleanly and is ignored", () => {
+    const raw = Bun.TOML.parse(
+      `id = "legacy-profile"
+mode = "utility"
+
+[intent]
+audience = "Dev"
+job = "Check"
+cadence = "Daily"
+
+[hierarchy]
+focal_point = "Main list"
+header_style = "Compact"
+
+[anti_patterns]
+ban = []
+
+[budgets]
+no_caption_slop = true
+no_eyebrows = true
+`,
+    );
+    const parsed = TasteProfileSchema.parse(raw);
+    const budget = resolveBudget(parsed);
+    expect(budget.flags.has("no-eyebrows")).toBe(true);
   });
 });

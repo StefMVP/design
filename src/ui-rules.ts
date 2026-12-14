@@ -10,9 +10,6 @@ import {
 } from "./contrast.ts";
 import type { Finding } from "./schemas.ts";
 
-export const CAPTION_SLOP_SOURCE =
-  "\\b(bars show|fix the .+ to unblock|click (any|a|to)|use this (panel|page|view|tool)|this (panel|page|table|chart|view) (shows|lists|displays)|needs you|here you can|\\d+ in \\d+ files and \\d+ image)\\b";
-
 export const RAW_UUID_SOURCE = "\\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\b";
 
 export const VIEWPORT_SCOPED_RULES = new Set([
@@ -107,28 +104,10 @@ export const RawBrowserEvalSchema = z.object({
 });
 export type RawBrowserEval = z.infer<typeof RawBrowserEvalSchema>;
 
-const STATIC_SLOP_RE =
-  /\b(this (panel|page|table|chart|view|section|card|tab) (shows|lists|compares|displays|contains)|here (we|you) (can )?(see|compare|show)|below (is|are|you)|lets you|allows you to|use this (panel|page|table|view))\b/i;
 const STRING_LITERAL_RE = /'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|`(?:[^`\\]|\\.)*`/g;
 const JSX_TEXT_RE = />([^<>]*)</g;
 const CSS_RULE_RE = /([^{}]+)\{([^{}]*)\}/g;
 const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", ".next"]);
-
-function stripTsxCode(line: string): string {
-  const parts: string[] = [];
-  for (const m of line.matchAll(STRING_LITERAL_RE)) {
-    parts.push(m[0].slice(1, -1));
-  }
-  const noStr = line.replace(STRING_LITERAL_RE, "");
-  for (const m of noStr.matchAll(JSX_TEXT_RE)) {
-    if (m[1]) parts.push(m[1]);
-  }
-  const bare = noStr.replace(/\{[^{}]*\}/g, " ").trim();
-  if (bare && !/[<>{}();=]/.test(bare) && !/^[\w.]+:?$/.test(bare)) {
-    parts.push(bare);
-  }
-  return parts.join(" ");
-}
 
 function scanMarkupFile(filePath: string, rawIdRe: RegExp, findings: Finding[]): void {
   const text = readFileSync(filePath, "utf8");
@@ -145,37 +124,6 @@ function scanMarkupFile(filePath: string, rawIdRe: RegExp, findings: Finding[]):
       continue;
     }
 
-    const visibleText = stripTsxCode(line);
-    const middots = (visibleText.match(/·/g) ?? []).length;
-    if (middots >= 3) {
-      findings.push({
-        severity: "error",
-        rule: "middot-dump",
-        file: filePath,
-        line: i + 1,
-        message: `${middots} middots in one line: ${trimmed.slice(0, 90)}`,
-      });
-    }
-    if (/\.join\(\s*['"`]\s*[·|]\s*['"`]\s*\)/.test(line)) {
-      findings.push({
-        severity: "error",
-        rule: "middot-dump",
-        file: filePath,
-        line: i + 1,
-        message: `separator join builds an unbounded dump: ${trimmed.slice(0, 90)}`,
-      });
-    }
-
-    const pipes = (visibleText.match(/(?<!\|)\s\|\s(?!\|)/g) ?? []).length;
-    if (pipes >= 3) {
-      findings.push({
-        severity: "error",
-        rule: "pipe-dump",
-        file: filePath,
-        line: i + 1,
-        message: `${pipes} pipe separators in one line: ${trimmed.slice(0, 90)}`,
-      });
-    }
     if (
       /class(?:Name)?=["'][^"']*\beyebrow\b/i.test(line) ||
       /class(?:Name)?=[^>]*\buppercase\b[^>]*\btracking-/.test(line)
@@ -187,24 +135,6 @@ function scanMarkupFile(filePath: string, rawIdRe: RegExp, findings: Finding[]):
         line: i + 1,
         message: `eyebrow kicker class in markup: ${trimmed.slice(0, 90)}`,
         fix_hint: "Remove eyebrow label and let heading hierarchy carry context",
-      });
-    }
-    if (STATIC_SLOP_RE.test(visibleText)) {
-      findings.push({
-        severity: "error",
-        rule: "copy/no-caption-slop",
-        file: filePath,
-        line: i + 1,
-        message: `explanatory filler copy: ${trimmed.slice(0, 90)}`,
-      });
-    }
-    if (/<Panel\s+[^>]*title="[^"]*\([^)]{10,}\)/.test(line)) {
-      findings.push({
-        severity: "error",
-        rule: "parenthetical-title",
-        file: filePath,
-        line: i + 1,
-        message: `explanatory parenthetical in panel title: ${trimmed.slice(0, 90)}`,
       });
     }
 

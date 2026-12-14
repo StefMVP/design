@@ -168,11 +168,8 @@ describe("design lint ui (real Chromium)", () => {
       "utility/max-font-size",
       "utility/no-kpi-card-row",
       "utility/no-decorative-photo",
-      "copy/no-caption-slop",
       "layout/sibling-button-ratio",
       "eyebrow",
-      "middot-dump",
-      "pipe-dump",
       "raw-id",
       "color-budget",
       "badge-density",
@@ -184,6 +181,14 @@ describe("design lint ui (real Chromium)", () => {
     ];
     for (const rule of expectedRules) {
       expect(rules.has(rule)).toBe(true);
+    }
+    for (const removed of [
+      "copy/no-caption-slop",
+      "middot-dump",
+      "pipe-dump",
+      "parenthetical-title",
+    ]) {
+      expect(rules.has(removed)).toBe(false);
     }
   }, 20000);
 
@@ -279,15 +284,16 @@ describe("design lint ui (real Chromium)", () => {
     expect(badRes.code).toBe(1);
     const badParsed = UiJsonOutputSchema.parse(JSON.parse(badRes.stdout));
     const rules = new Set(badParsed.findings.map((f) => f.rule));
-    for (const r of [
+    for (const r of ["eyebrow", "raw-id"]) {
+      expect(rules.has(r)).toBe(true);
+    }
+    for (const removed of [
       "middot-dump",
       "pipe-dump",
-      "eyebrow",
       "copy/no-caption-slop",
       "parenthetical-title",
-      "raw-id",
     ]) {
-      expect(rules.has(r)).toBe(true);
+      expect(rules.has(removed)).toBe(false);
     }
 
     const cleanRes = await runCli(

@@ -11,11 +11,6 @@ const MediaJsonSchema = z.object({
   files: z.array(z.string()),
 });
 
-const ExtractJsonSchema = z.object({
-  tokens_file: z.string(),
-  used_measure_script: z.boolean(),
-});
-
 async function runCli(
   args: readonly string[],
   cwd: string,
@@ -40,7 +35,7 @@ let sampleHtml = "";
 let manifestToml = "";
 
 beforeAll(() => {
-  tmpDir = mkdtempSync(join(tmpdir(), "design-media-extract-test-"));
+  tmpDir = mkdtempSync(join(tmpdir(), "design-media-test-"));
   sampleHtml = join(tmpDir, "demo.html");
   manifestToml = join(tmpDir, "media.toml");
 
@@ -83,7 +78,7 @@ afterAll(() => {
   if (tmpDir) rmSync(tmpDir, { recursive: true, force: true });
 });
 
-describe("design media and design extract", () => {
+describe("design media", () => {
   test("design media captures real light/dark PNG and WebP files via Playwright + ffmpeg", async () => {
     const res = await runCli(["media", manifestToml, "--json"], tmpDir);
     expect(res.code).toBe(0);
@@ -103,25 +98,5 @@ describe("design media and design extract", () => {
         expect(buf.subarray(8, 12).toString("ascii")).toBe("WEBP");
       }
     }
-  }, 20000);
-
-  test("design extract invokes measure.mjs on a real PNG and emits valid starter tokens.toml", async () => {
-    const outDir = join(tmpDir, "extracted");
-    const capturedPng = join(tmpDir, "shots", "hero-light.png");
-    expect(existsSync(capturedPng)).toBe(true);
-    const res = await runCli(["extract", capturedPng, "--out", outDir, "--json"], tmpDir);
-    expect(res.code).toBe(0);
-    const parsed = ExtractJsonSchema.parse(JSON.parse(res.stdout));
-    expect(existsSync(parsed.tokens_file)).toBe(true);
-
-    const TokensSchema = z.object({
-      colors: z.record(z.string(), z.string()),
-      typography: z.record(z.string(), z.string()),
-      spacing: z.record(z.string(), z.number()),
-    });
-    const parsedToml = TokensSchema.parse(Bun.TOML.parse(readFileSync(parsed.tokens_file, "utf8")));
-    expect(parsedToml.colors.bg).toBeTruthy();
-    expect(parsedToml.typography.sans).toBeTruthy();
-    expect(parsedToml.spacing.unit_px).toBe(4);
   }, 20000);
 });

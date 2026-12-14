@@ -19,6 +19,8 @@ const ReportBuildJsonOutputSchema = z.object({
   folio_url: z.string().startsWith("http://127.0.0.1:7795/reports?r="),
   stylesheet_source: z.enum(["plugin:html-report-kit", "builtin-fallback"]),
   embedded_images: z.number().int().nonnegative(),
+  image_mode: z.enum(["auto", "inline"]).optional(),
+  sidecar_images: z.array(z.string()).optional(),
   video_mode: z.enum(["sidecar", "inline"]).optional(),
   sidecar_videos: z.array(z.string()).optional(),
   lint_ran: z.boolean(),
@@ -470,4 +472,83 @@ stylesheet = "report-kit.css"
     expect(strictJson.stylesheet_source).toBe("builtin-fallback");
     expect(readFileSync(outStrict, "utf8")).not.toContain("custom-plugin-marker");
   });
+
+  test("auto-emits images > 256 KiB as relative media/... sidecars and supports --inline-images", async () => {
+    // Build a valid PNG > 256 KiB (valid 1x1 PNG header + trailing padding chunk/bytes)
+    const smallPng = Buffer.from(SAMPLE_PNG_BASE64, "base64");
+    const largePngPath = join(tmpDir, "large-capture.png");
+    const paddedPng = Buffer.concat([smallPng, Buffer.alloc(270 * 1024, 0x41)]);
+    writeFileSync(largePngPath, paddedPng);
+
+    const specPath = join(tmpDir, "sidecar-img-spec.json");
+    const outAuto = join(tmpDir, "sidecar-img-auto", "report.html");
+    const outInline = join(tmpDir, "sidecar-img-inline", "report.html");
+    const svgDiagram = `<svg viewBox="0 0 640 160" width="640" height="160" xmlns="http://www.w3.org/2000/svg"><rect x="10" y="10" width="620" height="140" fill="#f7f7f8" stroke="#e3e5e9" /><text x="30" y="80">Visual</text></svg>`;
+
+    writeFileSync(
+      specPath,
+      JSON.stringify({
+        title: "Sidecar Image Threshold Test",
+        timestamp: "2026-12-14 07:50 UTC",
+        verdict: "Large images emit sidecars by default",
+        sections: [
+          {
+            kind: "cards",
+            cards: [{ title: "Diagram", svg: svgDiagram }],
+          },
+          {
+            kind: "image",
+            heading: "Small image",
+            src: "sample.png",
+            alt: "Small 1x1 PNG",
+          },
+          {
+            kind: "image",
+            heading: "Large image",
+            src: "large-capture.png",
+            alt: "Large PNG over 256 KiB",
+          },
+        ],
+      }),
+      "utf8",
+    );
+
+    const autoRes = await runCli(
+      ["report", "build", specPath, "--out", outAuto, "--json", "--strict-public"],
+      tmpDir,
+    );
+    expect(autoRes.code).toBe(0);
+    const autoJson = ReportBuildJsonOutputSchema.parse(JSON.parse(autoRes.stdout));
+    expect(autoJson.image_mode).toBe("auto");
+    expect(autoJson.embedded_images).toBe(1);
+    const expectedSha12 = createHash("sha256").update(paddedPng).digest("hex").slice(0, 12);
+    const expectedRel = `media/large-capture-${expectedSha12}.png`;
+    expect(autoJson.sidecar_images).toEqual([expectedRel]);
+    expect(existsSync(join(dirname(outAuto), expectedRel))).toBe(true);
+    expect(autoJson.findings).toEqual([]);
+
+    const autoHtml = readFileSync(outAuto, "utf8");
+    expect(autoHtml).toContain(`data:image/png;base64,${SAMPLE_PNG_BASE64}`);
+    expect(autoHtml).toContain(`src="${expectedRel}"`);
+
+    const inlineRes = await runCli(
+      [
+        "report",
+        "build",
+        specPath,
+        "--out",
+        outInline,
+        "--inline-images",
+        "--no-lint",
+        "--json",
+        "--strict-public",
+      ],
+      tmpDir,
+    );
+    expect(inlineRes.code).toBe(0);
+    const inlineJson = ReportBuildJsonOutputSchema.parse(JSON.parse(inlineRes.stdout));
+    expect(inlineJson.image_mode).toBe("inline");
+    expect(inlineJson.embedded_images).toBe(2);
+    expect(inlineJson.sidecar_images).toEqual([]);
+  }, 25000);
 });

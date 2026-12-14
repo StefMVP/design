@@ -180,12 +180,18 @@ type StripItem = z.infer<typeof StripItemSchema>;
 type CalloutObject = z.infer<typeof CalloutObjectSchema>;
 
 export type ReportVideoMode = "sidecar" | "inline";
+export type ReportImageMode = "auto" | "inline";
 
-export interface SidecarVideoEntry {
+export const IMAGE_SIDECAR_THRESHOLD_BYTES = 256 * 1024;
+
+export interface SidecarAssetEntry {
   readonly sourcePath: string;
   readonly relPath: string;
   readonly destPath: string;
 }
+
+export type SidecarVideoEntry = SidecarAssetEntry;
+export type SidecarImageEntry = SidecarAssetEntry;
 
 export interface ReportBuildResult {
   readonly spec: string;
@@ -196,6 +202,8 @@ export interface ReportBuildResult {
   readonly folio_url: string;
   readonly stylesheet_source: "plugin:html-report-kit" | "builtin-fallback";
   readonly embedded_images: number;
+  readonly image_mode: ReportImageMode;
+  readonly sidecar_images: readonly string[];
   readonly video_mode: ReportVideoMode;
   readonly sidecar_videos: readonly string[];
   readonly lint_ran: boolean;
@@ -422,7 +430,16 @@ function verifyImageHeader(buf: Buffer, mime: string, sourceLabel: string): void
   throw new Error(`Unsupported image MIME type "${mime}" for "${sourceLabel}"`);
 }
 
-function embedImageSource(src: string, specDir: string): string {
+function sanitizeStem(filePath: string, fallback = "media"): string {
+  const rawStem = basename(filePath, extname(filePath));
+  const safe = rawStem
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return safe || fallback;
+}
+
+function resolveImageSource(src: string, state: RenderState): string {
   const trimmed = src.trim();
   if (trimmed.startsWith("data:")) {
     const match = trimmed.match(/^data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/i);
@@ -433,6 +450,7 @@ function embedImageSource(src: string, specDir: string): string {
     const cleaned = match[2].replace(/\s+/g, "");
     const decoded = Buffer.from(cleaned, "base64");
     verifyImageHeader(decoded, mime, "data-uri");
+    state.embeddedImages += 1;
     return `data:${mime};base64,${cleaned}`;
   }
 
@@ -442,7 +460,7 @@ function embedImageSource(src: string, specDir: string): string {
     );
   }
 
-  const absPath = isAbsolute(trimmed) ? trimmed : resolve(specDir, trimmed);
+  const absPath = isAbsolute(trimmed) ? trimmed : resolve(state.specDir, trimmed);
   if (!existsSync(absPath)) {
     throw new Error(`Image file does not exist: ${absPath}`);
   }
@@ -453,16 +471,24 @@ function embedImageSource(src: string, specDir: string): string {
   }
   const buf = readFileSync(absPath);
   verifyImageHeader(buf, mime, absPath);
-  return `data:${mime};base64,${buf.toString("base64")}`;
-}
 
-function sanitizeStem(filePath: string): string {
-  const rawStem = basename(filePath, extname(filePath));
-  const safe = rawStem
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-  return safe || "video";
+  if (state.imageMode === "auto" && buf.length > IMAGE_SIDECAR_THRESHOLD_BYTES) {
+    const sha12 = createHash("sha256").update(buf).digest("hex").slice(0, 12);
+    const fileName = `${sanitizeStem(absPath, "image")}-${sha12}${ext}`;
+    const relPath = `media/${fileName}`;
+    if (!state.sidecarImageByRelPath.has(relPath)) {
+      state.sidecarImageByRelPath.add(relPath);
+      state.sidecarImages.push({
+        sourcePath: absPath,
+        relPath,
+        destPath: state.outDir ? resolve(state.outDir, "media", fileName) : relPath,
+      });
+    }
+    return relPath;
+  }
+
+  state.embeddedImages += 1;
+  return `data:${mime};base64,${buf.toString("base64")}`;
 }
 
 function resolveVideoSource(src: string, state: RenderState): string {
@@ -487,7 +513,7 @@ function resolveVideoSource(src: string, state: RenderState): string {
     return `data:${mime};base64,${buf.toString("base64")}`;
   }
   const sha12 = createHash("sha256").update(buf).digest("hex").slice(0, 12);
-  const fileName = `${sanitizeStem(absPath)}-${sha12}${ext}`;
+  const fileName = `${sanitizeStem(absPath, "video")}-${sha12}${ext}`;
   const relPath = `media/${fileName}`;
   if (!state.sidecarByRelPath.has(relPath)) {
     state.sidecarByRelPath.add(relPath);
@@ -540,7 +566,10 @@ function resolveStylesheet(options: {
 interface RenderState {
   readonly specDir: string;
   readonly outDir?: string;
+  readonly imageMode: ReportImageMode;
   readonly videoMode: ReportVideoMode;
+  readonly sidecarImages: SidecarImageEntry[];
+  readonly sidecarImageByRelPath: Set<string>;
   readonly sidecarVideos: SidecarVideoEntry[];
   readonly sidecarByRelPath: Set<string>;
   embeddedImages: number;
@@ -653,19 +682,17 @@ function renderInnerBlock(block: InnerBlock, state: RenderState, headingLevel: 2
       return `${renderHeading(block.heading, headingLevel)}<${tag}>${itemsHtml}</${tag}>`;
     }
     case "image": {
-      const dataUri = embedImageSource(block.src, state.specDir);
-      state.embeddedImages += 1;
+      const imgSrc = resolveImageSource(block.src, state);
       const wAttr = block.width ? ` width="${block.width}"` : "";
       const hAttr = block.height ? ` height="${block.height}"` : "";
       const capHtml = block.caption ? `<figcaption>${escapeHtml(block.caption)}</figcaption>` : "";
-      return `${renderHeading(block.heading, headingLevel)}<figure class="media-block"><img src="${dataUri}" alt="${escapeHtml(block.alt)}"${wAttr}${hAttr} />${capHtml}</figure>`;
+      return `${renderHeading(block.heading, headingLevel)}<figure class="media-block"><img src="${escapeHtml(imgSrc)}" alt="${escapeHtml(block.alt)}"${wAttr}${hAttr} />${capHtml}</figure>`;
     }
     case "compare": {
       state.compareCount += 1;
       const compareId = `report-compare-${state.compareCount}`;
-      const beforeUri = embedImageSource(block.before.src, state.specDir);
-      const afterUri = embedImageSource(block.after.src, state.specDir);
-      state.embeddedImages += 2;
+      const beforeSrc = resolveImageSource(block.before.src, state);
+      const afterSrc = resolveImageSource(block.after.src, state);
       const beforeLabel = block.before.label ?? "Before";
       const afterLabel = block.after.label ?? "After";
       const noteHtml = block.note ? `<p class="compare-note">${escapeHtml(block.note)}</p>` : "";
@@ -682,8 +709,8 @@ function renderInnerBlock(block: InnerBlock, state: RenderState, headingLevel: 2
         `<span class="compare-hint">Click image to zoom 1:1</span>`,
         `</div>`,
         `<div class="compare-grid" data-mode="side-by-side">`,
-        `<figure class="compare-pane" data-role="before"><figcaption class="compare-label">${escapeHtml(beforeLabel)}</figcaption><img src="${beforeUri}" alt="${escapeHtml(block.before.alt)}" data-zoomable="true" data-zoom-label="${escapeHtml(beforeLabel)}" /></figure>`,
-        `<figure class="compare-pane" data-role="after"><figcaption class="compare-label">${escapeHtml(afterLabel)}</figcaption><img src="${afterUri}" alt="${escapeHtml(block.after.alt)}" data-zoomable="true" data-zoom-label="${escapeHtml(afterLabel)}" /></figure>`,
+        `<figure class="compare-pane" data-role="before"><figcaption class="compare-label">${escapeHtml(beforeLabel)}</figcaption><img src="${escapeHtml(beforeSrc)}" alt="${escapeHtml(block.before.alt)}" data-zoomable="true" data-zoom-label="${escapeHtml(beforeLabel)}" /></figure>`,
+        `<figure class="compare-pane" data-role="after"><figcaption class="compare-label">${escapeHtml(afterLabel)}</figcaption><img src="${escapeHtml(afterSrc)}" alt="${escapeHtml(block.after.alt)}" data-zoomable="true" data-zoom-label="${escapeHtml(afterLabel)}" /></figure>`,
         `</div>`,
         `</div>`,
       ].join("\n");
@@ -695,9 +722,8 @@ function renderInnerBlock(block: InnerBlock, state: RenderState, headingLevel: 2
       const resolvedSrc = resolveVideoSource(block.src, state);
       let posterAttr = "";
       if (block.poster) {
-        const posterUri = embedImageSource(block.poster, state.specDir);
-        state.embeddedImages += 1;
-        posterAttr = ` poster="${posterUri}"`;
+        const posterSrc = resolveImageSource(block.poster, state);
+        posterAttr = ` poster="${escapeHtml(posterSrc)}"`;
       }
       const wAttr = block.width ? ` width="${block.width}"` : "";
       const hAttr = block.height ? ` height="${block.height}"` : "";
@@ -886,20 +912,27 @@ export function renderReportHtml(options: {
   readonly specDir: string;
   readonly css: string;
   readonly audience?: string;
+  readonly imageMode?: ReportImageMode;
   readonly videoMode?: ReportVideoMode;
   readonly outDir?: string;
 }): {
   readonly html: string;
   readonly embeddedImages: number;
+  readonly imageMode: ReportImageMode;
+  readonly sidecarImages: readonly SidecarImageEntry[];
   readonly videoMode: ReportVideoMode;
   readonly sidecarVideos: readonly SidecarVideoEntry[];
 } {
   const { spec, specDir, css, audience, outDir } = options;
+  const imageMode: ReportImageMode = options.imageMode ?? "auto";
   const videoMode: ReportVideoMode = options.videoMode ?? "sidecar";
   const state: RenderState = {
     specDir,
     outDir,
+    imageMode,
     videoMode,
+    sidecarImages: [],
+    sidecarImageByRelPath: new Set(),
     sidecarVideos: [],
     sidecarByRelPath: new Set(),
     embeddedImages: 0,
@@ -979,6 +1012,8 @@ ${scripts}
   return {
     html,
     embeddedImages: state.embeddedImages,
+    imageMode: state.imageMode,
+    sidecarImages: state.sidecarImages,
     videoMode: state.videoMode,
     sidecarVideos: state.sidecarVideos,
   };
@@ -989,6 +1024,7 @@ export async function buildReport(options: {
   readonly outPath: string;
   readonly cwd: string;
   readonly audience?: string;
+  readonly imageMode?: ReportImageMode;
   readonly videoMode?: ReportVideoMode;
   readonly lintMode: "lint" | "skip";
   readonly strictPublic: boolean;
@@ -1026,11 +1062,16 @@ export async function buildReport(options: {
     specDir,
     css: stylesheet.css,
     audience: options.audience,
+    imageMode: options.imageMode ?? "auto",
     videoMode: options.videoMode ?? "sidecar",
     outDir,
   });
 
   mkdirSync(outDir, { recursive: true });
+  for (const image of rendered.sidecarImages) {
+    mkdirSync(dirname(image.destPath), { recursive: true });
+    copyFileSync(image.sourcePath, image.destPath);
+  }
   for (const video of rendered.sidecarVideos) {
     mkdirSync(dirname(video.destPath), { recursive: true });
     copyFileSync(video.sourcePath, video.destPath);
@@ -1039,6 +1080,7 @@ export async function buildReport(options: {
 
   const folioId = computeFolioId(absOut);
   const folioUrl = formatFolioUrl(folioId);
+  const sidecarImageRelPaths = rendered.sidecarImages.map((img) => img.relPath);
   const sidecarRelPaths = rendered.sidecarVideos.map((v) => v.relPath);
 
   if (options.lintMode === "skip") {
@@ -1051,6 +1093,8 @@ export async function buildReport(options: {
       folio_url: folioUrl,
       stylesheet_source: stylesheet.source,
       embedded_images: rendered.embeddedImages,
+      image_mode: rendered.imageMode,
+      sidecar_images: sidecarImageRelPaths,
       video_mode: rendered.videoMode,
       sidecar_videos: sidecarRelPaths,
       lint_ran: false,
@@ -1074,6 +1118,8 @@ export async function buildReport(options: {
     folio_url: folioUrl,
     stylesheet_source: stylesheet.source,
     embedded_images: rendered.embeddedImages,
+    image_mode: rendered.imageMode,
+    sidecar_images: sidecarImageRelPaths,
     video_mode: rendered.videoMode,
     sidecar_videos: sidecarRelPaths,
     lint_ran: true,

@@ -1,12 +1,7 @@
 import { launchChromium } from "./browser.ts";
 import type { BudgetFlag, ResolvedBudget } from "./profiles.ts";
 import { type DomSnapshot, DomSnapshotSchema, type Finding } from "./schemas.ts";
-import {
-  CAPTION_SLOP_SOURCE,
-  collectViewportFindings,
-  RAW_UUID_SOURCE,
-  RawBrowserEvalSchema,
-} from "./ui-rules.ts";
+import { collectViewportFindings, RAW_UUID_SOURCE, RawBrowserEvalSchema } from "./ui-rules.ts";
 
 export interface ViewportSpec {
   readonly label: string;
@@ -23,7 +18,6 @@ export interface BrowserEvalConfig {
   readonly maxBtnRatio: number;
   readonly requiredFontFamilies: readonly string[];
   readonly flags: readonly BudgetFlag[];
-  readonly slopSrc: string;
   readonly rawIdSrc: string;
 }
 
@@ -44,13 +38,11 @@ export function buildBrowserEvalConfig(
     maxBtnRatio: budget.maxSiblingButtonRatio,
     requiredFontFamilies: [...budget.requiredFontFamilies],
     flags: [...budget.flags],
-    slopSrc: CAPTION_SLOP_SOURCE,
     rawIdSrc: RAW_UUID_SOURCE,
   };
 }
 
 export function evaluateDomInPage(cfg: BrowserEvalConfig): unknown {
-  const slopRe = new RegExp(cfg.slopSrc, "i");
   const rawIdRe = new RegExp(cfg.rawIdSrc, "i");
   const flagSet = new Set<string>(cfg.flags);
   const isMobile = cfg.viewportKind === "mobile";
@@ -192,9 +184,6 @@ export function evaluateDomInPage(cfg: BrowserEvalConfig): unknown {
       ) {
         faults.push(["eyebrow", `uppercase tracked text "${own.slice(0, 40)}"`]);
       }
-      if (flagSet.has("no-caption-slop") && slopRe.test(own)) {
-        faults.push(["copy/no-caption-slop", `caption slop "${own.slice(0, 60)}"`]);
-      }
       const bgInfo = bgStackFor(el);
       contrastSamples.push({
         text: own.slice(0, 60),
@@ -204,23 +193,6 @@ export function evaluateDomInPage(cfg: BrowserEvalConfig): unknown {
         fontSizePx: fsPx,
         fontWeight: fw,
       });
-    }
-
-    if (!inCode) {
-      const full = (el instanceof HTMLElement ? el.innerText : (el.textContent ?? "")).trim();
-      const isLeafBlock =
-        el.children.length === 0 ||
-        [...el.children].every((c) => getComputedStyle(c).display.startsWith("inline"));
-      if (isLeafBlock && !full.includes("\n")) {
-        const dots = (full.match(/·/g) ?? []).length;
-        const pipes = (full.match(/\s\|\s/g) ?? []).length;
-        if (dots >= 3) {
-          faults.push(["middot-dump", `${dots} middots: "${full.slice(0, 80)}"`]);
-        }
-        if (pipes >= 3) {
-          faults.push(["pipe-dump", `${pipes} pipes: "${full.slice(0, 80)}"`]);
-        }
-      }
     }
 
     if (el.tagName !== "IMG" && el.tagName !== "VIDEO" && !el.closest("svg")) {

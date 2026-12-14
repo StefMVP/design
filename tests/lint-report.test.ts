@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { z } from "zod";
+import { isAllowedReportImageSrc } from "../src/lint-report.ts";
 import { FindingSchema } from "../src/schemas.ts";
 
 const BIN = resolve(import.meta.dir, "..", "bin", "design");
@@ -165,4 +166,17 @@ describe("design lint report (real Chromium + Folio CSP)", () => {
     const parsed = ReportJsonOutputSchema.parse(JSON.parse(res.stdout));
     expect(parsed.findings).toEqual([]);
   }, 20000);
+
+  test("isAllowedReportImageSrc allows data:image/* and relative media/... while rejecting external/absolute paths", () => {
+    expect(isAllowedReportImageSrc("data:image/png;base64,AAAA")).toBe(true);
+    expect(isAllowedReportImageSrc("media/hero-0123456789ab.png")).toBe(true);
+    expect(isAllowedReportImageSrc("./media/hero-0123456789ab.webp")).toBe(true);
+    expect(isAllowedReportImageSrc("media/")).toBe(false);
+    expect(isAllowedReportImageSrc("media/../secret.png")).toBe(false);
+    expect(isAllowedReportImageSrc("relative-chart.png")).toBe(false);
+    expect(isAllowedReportImageSrc("/media/hero.png")).toBe(false);
+    expect(isAllowedReportImageSrc("file:///tmp/hero.png")).toBe(false);
+    expect(isAllowedReportImageSrc("https://example.com/hero.png")).toBe(false);
+    expect(isAllowedReportImageSrc("http://example.com/hero.png")).toBe(false);
+  });
 });

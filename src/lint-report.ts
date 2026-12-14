@@ -25,6 +25,15 @@ const FOLIO_CSP_PATTERNS: readonly { readonly re: RegExp; readonly label: string
 
 const REQUIRED_SPEEDS = ["0.5", "1", "1.5", "2"] as const;
 
+export function isAllowedReportImageSrc(rawSrc: string): boolean {
+  const src = rawSrc.trim();
+  if (/^data:image\//i.test(src)) return true;
+  const normalized = src.startsWith("./") ? src.slice(2) : src;
+  if (!normalized.startsWith("media/")) return false;
+  if (normalized.includes("..") || normalized.includes("\\")) return false;
+  return normalized.length > "media/".length;
+}
+
 function checkFolioCspStatic(html: string, filePath: string): Finding[] {
   const findings: Finding[] = [];
   const lines = html.split("\n");
@@ -92,17 +101,17 @@ export async function lintReport(options: {
   });
   findings.push(...dom.findings);
 
-  // 3. Embedded data-URI image check
+  // 3. Embedded data-URI or relative media/... sidecar image check
   for (const img of dom.snapshot.images) {
-    if (!img.src.startsWith("data:image/")) {
+    if (!isAllowedReportImageSrc(img.src)) {
       findings.push({
         severity: "error",
         rule: "report/img-data-uri",
         file: absPath,
         line: 0,
-        message: `report <img> must use an embedded data:image/* URI (got "${img.src.slice(0, 80)}")`,
+        message: `report <img> must use an embedded data:image/* URI or relative media/... sidecar path (got "${img.src.slice(0, 80)}")`,
         fix_hint:
-          "Embed all report images as base64 data URIs so downloaded HTML and Folio views decode cleanly",
+          "Embed small report images as data:image/* URIs or emit large images as relative media/... sidecars via design report build",
       });
     }
   }

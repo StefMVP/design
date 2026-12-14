@@ -35,6 +35,7 @@ type CliCommand =
       readonly spec: string;
       readonly out: string;
       readonly audience?: string;
+      readonly imageMode: "auto" | "inline";
       readonly videoMode: "sidecar" | "inline";
       readonly lintMode: "lint" | "skip";
       readonly json: boolean;
@@ -75,9 +76,11 @@ type CliCommand =
       readonly json: boolean;
     }
   | {
-      readonly kind: "extract";
-      readonly target: string;
-      readonly outDir: string;
+      readonly kind: "verify-video";
+      readonly urls: readonly string[];
+      readonly timeoutMs?: number;
+      readonly cookies: readonly { readonly name: string; readonly value: string }[];
+      readonly skipPlayback: boolean;
       readonly json: boolean;
     }
   | { readonly kind: "help" };
@@ -88,12 +91,12 @@ Usage:
   design lint ui <url-or-file> [--profile NAME] [--viewports desktop,laptop,tablet-landscape,tablet,mobile,mobile-landscape|all|all-extended] [--storage-state FILE] [--vw W] [--vh H] [--json] [--strict-public]
   design lint readme <path-or-repo> [more-paths...] [--json] [--strict-public]
   design lint report <file> [--json] [--strict-public]
-  design report build <spec.json> --out <dest.html> [--audience NAME] [--inline-video] [--no-lint] [--json] [--strict-public]
+  design report build <spec.json> --out <dest.html> [--audience NAME] [--inline-images] [--inline-video] [--no-lint] [--json] [--strict-public]
+  design verify-video <url...> [--json] [--timeout-ms <ms>] [--cookie <name=val>] [--skip-playback]
   design audit <manifest.toml> [--viewports ...] [--out <dir>] [--storage-state FILE] [--profile NAME] [--concurrency N] [--fail-on-error] [--json] [--strict-public]
   design proto <manifest.toml> [--out <dir>] [--storage-state FILE] [--lint] [--board|--no-board] [--json] [--strict-public]
   design context [--profile NAME] [--target ui|readme|report] [--strict-public] [--json]
   design media <manifest.toml> [--json]
-  design extract <url-or-img> --out <dir> [--json]
 `;
 
 function parseFlagValue(args: readonly string[], idx: number, flag: string): string {
@@ -263,6 +266,7 @@ export function parseArgs(argv: readonly string[]): CliCommand {
       let spec = "";
       let out = "";
       let audience: string | undefined;
+      let imageMode: "auto" | "inline" = "auto";
       let videoMode: "sidecar" | "inline" = "sidecar";
       let lintMode: "lint" | "skip" = "lint";
       let json = false;
@@ -276,6 +280,8 @@ export function parseArgs(argv: readonly string[]): CliCommand {
         } else if (a === "--audience") {
           audience = parseFlagValue(rest, i, a);
           i += 1;
+        } else if (a === "--inline-images") {
+          imageMode = "inline";
         } else if (a === "--inline-video") {
           videoMode = "inline";
         } else if (a === "--no-lint") {
@@ -294,10 +300,20 @@ export function parseArgs(argv: readonly string[]): CliCommand {
       }
       if (!spec || !out) {
         throw new Error(
-          "Usage: design report build <spec.json> --out <dest.html> [--audience NAME] [--inline-video] [--no-lint] [--json] [--strict-public]",
+          "Usage: design report build <spec.json> --out <dest.html> [--audience NAME] [--inline-images] [--inline-video] [--no-lint] [--json] [--strict-public]",
         );
       }
-      return { kind: "report-build", spec, out, audience, videoMode, lintMode, json, strictPublic };
+      return {
+        kind: "report-build",
+        spec,
+        out,
+        audience,
+        imageMode,
+        videoMode,
+        lintMode,
+        json,
+        strictPublic,
+      };
     }
 
     throw new Error(`Unknown report subcommand '${sub ?? ""}'. Expected build.`);
@@ -466,30 +482,48 @@ export function parseArgs(argv: readonly string[]): CliCommand {
     return { kind: "media", manifest, json };
   }
 
-  if (cmd === "extract") {
+  if (cmd === "verify-video") {
     const allRest = sub ? [sub, ...rest] : [];
-    let target = "";
-    let outDir = "";
+    const urls: string[] = [];
+    const cookies: { readonly name: string; readonly value: string }[] = [];
+    let timeoutMs: number | undefined;
+    let skipPlayback = false;
     let json = false;
+
     for (let i = 0; i < allRest.length; i += 1) {
       const a = allRest[i] ?? "";
-      if (a === "--out") {
-        outDir = parseFlagValue(allRest, i, a);
+      if (a === "--timeout-ms") {
+        timeoutMs = parseIntFlag(parseFlagValue(allRest, i, a), a);
         i += 1;
+      } else if (a === "--cookie") {
+        const rawCookie = parseFlagValue(allRest, i, a);
+        const eqIdx = rawCookie.indexOf("=");
+        if (eqIdx <= 0) {
+          throw new Error(`Invalid --cookie '${rawCookie}'. Expected NAME=VALUE.`);
+        }
+        const name = rawCookie.slice(0, eqIdx).trim();
+        const value = rawCookie.slice(eqIdx + 1);
+        if (!name) {
+          throw new Error(`Invalid --cookie '${rawCookie}'. Cookie name cannot be empty.`);
+        }
+        cookies.push({ name, value });
+        i += 1;
+      } else if (a === "--skip-playback") {
+        skipPlayback = true;
       } else if (a === "--json") {
         json = true;
       } else if (a.startsWith("--")) {
         throw new Error(`Unknown option: ${a}`);
-      } else if (!target) {
-        target = a;
       } else {
-        throw new Error(`Unexpected positional argument: ${a}`);
+        urls.push(a);
       }
     }
-    if (!target || !outDir) {
-      throw new Error("Usage: design extract <url-or-img> --out <dir> [--json]");
+    if (urls.length === 0) {
+      throw new Error(
+        "Usage: design verify-video <url...> [--json] [--timeout-ms <ms>] [--cookie <name=val>] [--skip-playback]",
+      );
     }
-    return { kind: "extract", target, outDir, json };
+    return { kind: "verify-video", urls, timeoutMs, cookies, skipPlayback, json };
   }
 
   throw new Error(`Unknown command '${cmd}'. Run 'design --help' for usage.`);
@@ -598,6 +632,7 @@ async function main(): Promise<void> {
           outPath: command.out,
           cwd,
           audience: command.audience,
+          imageMode: command.imageMode,
           videoMode: command.videoMode,
           lintMode: command.lintMode,
           strictPublic: command.strictPublic,
@@ -605,8 +640,10 @@ async function main(): Promise<void> {
         if (command.json) {
           process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
         } else {
+          const sidecarSuffix =
+            res.sidecar_images.length > 0 ? `, sidecar_images=${res.sidecar_images.length}` : "";
           process.stdout.write(
-            `Built ${res.out} (profile=${res.profile}, stylesheet=${res.stylesheet_source}, images=${res.embedded_images})\n`,
+            `Built ${res.out} (profile=${res.profile}, stylesheet=${res.stylesheet_source}, images=${res.embedded_images}${sidecarSuffix})\n`,
           );
           process.stdout.write(`Folio: ${res.folio_url}\n`);
           if (res.lint_ran) {
@@ -698,21 +735,20 @@ async function main(): Promise<void> {
         process.exit(0);
         break;
       }
-      case "extract": {
-        const { runExtract } = await import("./extract.ts");
-        const out = await runExtract({
-          target: command.target,
-          outDir: command.outDir,
-          cwd,
+      case "verify-video": {
+        const { formatVerifyVideoText, verifyVideoUrls } = await import("./verify-video.ts");
+        const out = await verifyVideoUrls({
+          urls: command.urls,
+          timeoutMs: command.timeoutMs,
+          cookies: command.cookies,
+          skipPlayback: command.skipPlayback,
         });
         if (command.json) {
           process.stdout.write(`${JSON.stringify(out, null, 2)}\n`);
         } else {
-          process.stdout.write(
-            `Wrote ${out.tokens_file} (measure.mjs=${out.used_measure_script ? "yes" : "fallback"})\n`,
-          );
+          process.stdout.write(formatVerifyVideoText(out));
         }
-        process.exit(0);
+        process.exit(out.ok ? 0 : 1);
         break;
       }
       default: {
