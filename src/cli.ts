@@ -35,6 +35,7 @@ type CliCommand =
       readonly spec: string;
       readonly out: string;
       readonly audience?: string;
+      readonly videoMode: "sidecar" | "inline";
       readonly lintMode: "lint" | "skip";
       readonly json: boolean;
       readonly strictPublic: boolean;
@@ -87,7 +88,7 @@ Usage:
   design lint ui <url-or-file> [--profile NAME] [--viewports desktop,laptop,tablet-landscape,tablet,mobile,mobile-landscape|all|all-extended] [--storage-state FILE] [--vw W] [--vh H] [--json] [--strict-public]
   design lint readme <path-or-repo> [more-paths...] [--json] [--strict-public]
   design lint report <file> [--json] [--strict-public]
-  design report build <spec.json> --out <dest.html> [--audience NAME] [--no-lint] [--json] [--strict-public]
+  design report build <spec.json> --out <dest.html> [--audience NAME] [--inline-video] [--no-lint] [--json] [--strict-public]
   design audit <manifest.toml> [--viewports ...] [--out <dir>] [--storage-state FILE] [--profile NAME] [--concurrency N] [--fail-on-error] [--json] [--strict-public]
   design proto <manifest.toml> [--out <dir>] [--storage-state FILE] [--lint] [--board|--no-board] [--json] [--strict-public]
   design context [--profile NAME] [--target ui|readme|report] [--strict-public] [--json]
@@ -262,6 +263,7 @@ export function parseArgs(argv: readonly string[]): CliCommand {
       let spec = "";
       let out = "";
       let audience: string | undefined;
+      let videoMode: "sidecar" | "inline" = "sidecar";
       let lintMode: "lint" | "skip" = "lint";
       let json = false;
       let strictPublic = false;
@@ -274,6 +276,8 @@ export function parseArgs(argv: readonly string[]): CliCommand {
         } else if (a === "--audience") {
           audience = parseFlagValue(rest, i, a);
           i += 1;
+        } else if (a === "--inline-video") {
+          videoMode = "inline";
         } else if (a === "--no-lint") {
           lintMode = "skip";
         } else if (a === "--json") {
@@ -290,10 +294,10 @@ export function parseArgs(argv: readonly string[]): CliCommand {
       }
       if (!spec || !out) {
         throw new Error(
-          "Usage: design report build <spec.json> --out <dest.html> [--audience NAME] [--no-lint] [--json] [--strict-public]",
+          "Usage: design report build <spec.json> --out <dest.html> [--audience NAME] [--inline-video] [--no-lint] [--json] [--strict-public]",
         );
       }
-      return { kind: "report-build", spec, out, audience, lintMode, json, strictPublic };
+      return { kind: "report-build", spec, out, audience, videoMode, lintMode, json, strictPublic };
     }
 
     throw new Error(`Unknown report subcommand '${sub ?? ""}'. Expected build.`);
@@ -594,6 +598,7 @@ async function main(): Promise<void> {
           outPath: command.out,
           cwd,
           audience: command.audience,
+          videoMode: command.videoMode,
           lintMode: command.lintMode,
           strictPublic: command.strictPublic,
         });

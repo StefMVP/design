@@ -107,10 +107,31 @@ export async function lintReport(options: {
     }
   }
 
-  // 4. Video controls + playback speed selector check
+  // 4. Video controls + playback speed selector + iOS-safe playback checks
   for (let idx = 0; idx < dom.snapshot.videos.length; idx += 1) {
     const v = dom.snapshot.videos[idx];
     if (!v) continue;
+    if (v.src.trim().toLowerCase().startsWith("data:video/")) {
+      findings.push({
+        severity: "error",
+        rule: "report/video-no-data-uri",
+        file: absPath,
+        line: 0,
+        message: `<video> #${idx + 1} uses a base64 data:video/* URI, which fails to play on iOS Safari`,
+        fix_hint:
+          "Use a sidecar video file under media/ (the default in design report build) instead of embedding base64 data:video/* URIs",
+      });
+    }
+    if (!v.playsinline) {
+      findings.push({
+        severity: "error",
+        rule: "report/video-playsinline",
+        file: absPath,
+        line: 0,
+        message: `<video> #${idx + 1} is missing the playsinline attribute`,
+        fix_hint: "Add playsinline attribute to every <video> element for inline iOS playback",
+      });
+    }
     if (!v.controls) {
       findings.push({
         severity: "error",

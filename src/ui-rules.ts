@@ -97,6 +97,8 @@ export const RawBrowserEvalSchema = z.object({
   ),
   videos: z.array(
     z.object({
+      src: z.string().default(""),
+      playsinline: z.boolean().default(false),
       controls: z.boolean(),
       hasSpeedSelector: z.boolean(),
       speedOptions: z.array(z.string()),

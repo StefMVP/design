@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, extname, isAbsolute, resolve } from "node:path";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { basename, dirname, extname, isAbsolute, resolve } from "node:path";
 import { z } from "zod";
 import { resolveDesignContext } from "./plugins.ts";
 import type { Finding } from "./schemas.ts";
@@ -179,6 +179,14 @@ type BarRow = z.infer<typeof BarRowSchema>;
 type StripItem = z.infer<typeof StripItemSchema>;
 type CalloutObject = z.infer<typeof CalloutObjectSchema>;
 
+export type ReportVideoMode = "sidecar" | "inline";
+
+export interface SidecarVideoEntry {
+  readonly sourcePath: string;
+  readonly relPath: string;
+  readonly destPath: string;
+}
+
 export interface ReportBuildResult {
   readonly spec: string;
   readonly out: string;
@@ -188,6 +196,8 @@ export interface ReportBuildResult {
   readonly folio_url: string;
   readonly stylesheet_source: "plugin:html-report-kit" | "builtin-fallback";
   readonly embedded_images: number;
+  readonly video_mode: ReportVideoMode;
+  readonly sidecar_videos: readonly string[];
   readonly lint_ran: boolean;
   readonly findings: readonly Finding[];
 }
@@ -446,12 +456,21 @@ function embedImageSource(src: string, specDir: string): string {
   return `data:${mime};base64,${buf.toString("base64")}`;
 }
 
-function resolveVideoSource(src: string, specDir: string): string {
+function sanitizeStem(filePath: string): string {
+  const rawStem = basename(filePath, extname(filePath));
+  const safe = rawStem
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return safe || "video";
+}
+
+function resolveVideoSource(src: string, state: RenderState): string {
   const trimmed = src.trim();
   if (trimmed.startsWith("data:video/") || /^https?:\/\//i.test(trimmed)) {
     return trimmed;
   }
-  const absPath = isAbsolute(trimmed) ? trimmed : resolve(specDir, trimmed);
+  const absPath = isAbsolute(trimmed) ? trimmed : resolve(state.specDir, trimmed);
   if (!existsSync(absPath)) {
     throw new Error(`Video file does not exist: ${absPath}`);
   }
@@ -464,7 +483,21 @@ function resolveVideoSource(src: string, specDir: string): string {
   if (buf.length === 0) {
     throw new Error(`Video file is empty: ${absPath}`);
   }
-  return `data:${mime};base64,${buf.toString("base64")}`;
+  if (state.videoMode === "inline") {
+    return `data:${mime};base64,${buf.toString("base64")}`;
+  }
+  const sha12 = createHash("sha256").update(buf).digest("hex").slice(0, 12);
+  const fileName = `${sanitizeStem(absPath)}-${sha12}${ext}`;
+  const relPath = `media/${fileName}`;
+  if (!state.sidecarByRelPath.has(relPath)) {
+    state.sidecarByRelPath.add(relPath);
+    state.sidecarVideos.push({
+      sourcePath: absPath,
+      relPath,
+      destPath: state.outDir ? resolve(state.outDir, "media", fileName) : relPath,
+    });
+  }
+  return relPath;
 }
 
 function validateInlineSvg(svg: string): string {
@@ -506,6 +539,10 @@ function resolveStylesheet(options: {
 
 interface RenderState {
   readonly specDir: string;
+  readonly outDir?: string;
+  readonly videoMode: ReportVideoMode;
+  readonly sidecarVideos: SidecarVideoEntry[];
+  readonly sidecarByRelPath: Set<string>;
   embeddedImages: number;
   videoCount: number;
   compareCount: number;
@@ -655,7 +692,7 @@ function renderInnerBlock(block: InnerBlock, state: RenderState, headingLevel: 2
       state.videoCount += 1;
       const vidId = `report-video-${state.videoCount}`;
       const selId = `report-video-speed-${state.videoCount}`;
-      const resolvedSrc = resolveVideoSource(block.src, state.specDir);
+      const resolvedSrc = resolveVideoSource(block.src, state);
       let posterAttr = "";
       if (block.poster) {
         const posterUri = embedImageSource(block.poster, state.specDir);
@@ -668,7 +705,7 @@ function renderInnerBlock(block: InnerBlock, state: RenderState, headingLevel: 2
       return [
         renderHeading(block.heading, headingLevel),
         `<figure class="media-block">`,
-        `<video id="${vidId}" controls preload="metadata" src="${escapeHtml(resolvedSrc)}"${posterAttr}${wAttr}${hAttr}></video>`,
+        `<video id="${vidId}" controls playsinline preload="metadata" src="${escapeHtml(resolvedSrc)}"${posterAttr}${wAttr}${hAttr}></video>`,
         `<div class="video-controls">`,
         `<label for="${selId}">Speed</label>`,
         `<select id="${selId}" data-video-speed="${vidId}">`,
@@ -849,10 +886,22 @@ export function renderReportHtml(options: {
   readonly specDir: string;
   readonly css: string;
   readonly audience?: string;
-}): { readonly html: string; readonly embeddedImages: number } {
-  const { spec, specDir, css, audience } = options;
+  readonly videoMode?: ReportVideoMode;
+  readonly outDir?: string;
+}): {
+  readonly html: string;
+  readonly embeddedImages: number;
+  readonly videoMode: ReportVideoMode;
+  readonly sidecarVideos: readonly SidecarVideoEntry[];
+} {
+  const { spec, specDir, css, audience, outDir } = options;
+  const videoMode: ReportVideoMode = options.videoMode ?? "sidecar";
   const state: RenderState = {
     specDir,
+    outDir,
+    videoMode,
+    sidecarVideos: [],
+    sidecarByRelPath: new Set(),
     embeddedImages: 0,
     videoCount: 0,
     compareCount: 0,
@@ -927,7 +976,12 @@ ${scripts}
 </html>
 `;
 
-  return { html, embeddedImages: state.embeddedImages };
+  return {
+    html,
+    embeddedImages: state.embeddedImages,
+    videoMode: state.videoMode,
+    sidecarVideos: state.sidecarVideos,
+  };
 }
 
 export async function buildReport(options: {
@@ -935,6 +989,7 @@ export async function buildReport(options: {
   readonly outPath: string;
   readonly cwd: string;
   readonly audience?: string;
+  readonly videoMode?: ReportVideoMode;
   readonly lintMode: "lint" | "skip";
   readonly strictPublic: boolean;
 }): Promise<ReportBuildResult> {
@@ -959,9 +1014,10 @@ export async function buildReport(options: {
   }
 
   const absOut = resolve(options.cwd, options.outPath);
+  const outDir = dirname(absOut);
   const specDir = dirname(absSpec);
   const stylesheet = resolveStylesheet({
-    repoRoot: dirname(absOut),
+    repoRoot: outDir,
     strictPublic: options.strictPublic,
   });
 
@@ -970,13 +1026,20 @@ export async function buildReport(options: {
     specDir,
     css: stylesheet.css,
     audience: options.audience,
+    videoMode: options.videoMode ?? "sidecar",
+    outDir,
   });
 
-  mkdirSync(dirname(absOut), { recursive: true });
+  mkdirSync(outDir, { recursive: true });
+  for (const video of rendered.sidecarVideos) {
+    mkdirSync(dirname(video.destPath), { recursive: true });
+    copyFileSync(video.sourcePath, video.destPath);
+  }
   writeFileSync(absOut, rendered.html, "utf8");
 
   const folioId = computeFolioId(absOut);
   const folioUrl = formatFolioUrl(folioId);
+  const sidecarRelPaths = rendered.sidecarVideos.map((v) => v.relPath);
 
   if (options.lintMode === "skip") {
     return {
@@ -988,6 +1051,8 @@ export async function buildReport(options: {
       folio_url: folioUrl,
       stylesheet_source: stylesheet.source,
       embedded_images: rendered.embeddedImages,
+      video_mode: rendered.videoMode,
+      sidecar_videos: sidecarRelPaths,
       lint_ran: false,
       findings: [],
     };
@@ -1009,6 +1074,8 @@ export async function buildReport(options: {
     folio_url: folioUrl,
     stylesheet_source: stylesheet.source,
     embedded_images: rendered.embeddedImages,
+    video_mode: rendered.videoMode,
+    sidecar_videos: sidecarRelPaths,
     lint_ran: true,
     findings: lintResult.findings,
   };

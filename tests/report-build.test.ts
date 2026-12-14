@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
 import { FindingSchema } from "../src/schemas.ts";
 
@@ -19,6 +19,8 @@ const ReportBuildJsonOutputSchema = z.object({
   folio_url: z.string().startsWith("http://127.0.0.1:7795/reports?r="),
   stylesheet_source: z.enum(["plugin:html-report-kit", "builtin-fallback"]),
   embedded_images: z.number().int().nonnegative(),
+  video_mode: z.enum(["sidecar", "inline"]).optional(),
+  sidecar_videos: z.array(z.string()).optional(),
   lint_ran: z.boolean(),
   findings: z.array(FindingSchema),
 });
@@ -279,11 +281,24 @@ describe("design report build", () => {
     expect(parsed.folio_url).toBe(`http://127.0.0.1:7795/reports?r=${expectedId}`);
     expect(parsed.stylesheet_source).toBe("builtin-fallback");
     expect(parsed.embedded_images).toBe(1);
+    expect(parsed.video_mode).toBe("sidecar");
+    const expectedVideoSha12 = createHash("sha256")
+      .update(readFileSync(sampleVideoPath))
+      .digest("hex")
+      .slice(0, 12);
+    const expectedSidecarRel = `media/sample-${expectedVideoSha12}.webm`;
+    expect(parsed.sidecar_videos).toEqual([expectedSidecarRel]);
+    const sidecarAbs = join(dirname(outHtml), expectedSidecarRel);
+    expect(existsSync(sidecarAbs)).toBe(true);
+    expect(readFileSync(sidecarAbs).equals(readFileSync(sampleVideoPath))).toBe(true);
     expect(parsed.lint_ran).toBe(true);
     expect(parsed.findings).toEqual([]);
 
     const html = readFileSync(outHtml, "utf8");
     expect(html).toContain(`data:image/png;base64,${SAMPLE_PNG_BASE64}`);
+    expect(html).toContain(`src="${expectedSidecarRel}"`);
+    expect(html).toContain("playsinline");
+    expect(html).not.toContain("data:video/");
     expect(html).toContain('type: "folio:height"');
     expect(html).toContain("ResizeObserver");
     expect(html).toContain("<details><summary>Raw command log</summary>");
@@ -305,7 +320,44 @@ describe("design report build", () => {
       .object({ findings: z.array(FindingSchema) })
       .parse(JSON.parse(lintCheck.stdout));
     expect(lintParsed.findings).toEqual([]);
-  }, 25000);
+
+    // Opt-in --inline-video still embeds base64 + playsinline, and lint flags data:video/
+    const inlineOut = join(tmpDir, "nested", "inline-video-report.html");
+    const inlineRes = await runCli(
+      [
+        "report",
+        "build",
+        specPath,
+        "--out",
+        inlineOut,
+        "--inline-video",
+        "--no-lint",
+        "--json",
+        "--strict-public",
+      ],
+      tmpDir,
+    );
+    expect(inlineRes.code).toBe(0);
+    const inlineParsed = ReportBuildJsonOutputSchema.parse(JSON.parse(inlineRes.stdout));
+    expect(inlineParsed.video_mode).toBe("inline");
+    expect(inlineParsed.sidecar_videos).toEqual([]);
+    const inlineHtml = readFileSync(inlineOut, "utf8");
+    expect(inlineHtml).toContain("data:video/webm;base64,");
+    expect(inlineHtml).toContain("playsinline");
+
+    const inlineLint = await runCli(
+      ["lint", "report", inlineOut, "--json", "--strict-public"],
+      tmpDir,
+    );
+    expect(inlineLint.code).toBe(1);
+    const inlineLintParsed = z
+      .object({ findings: z.array(FindingSchema) })
+      .parse(JSON.parse(inlineLint.stdout));
+    expect(inlineLintParsed.findings.some((f) => f.rule === "report/video-no-data-uri")).toBe(true);
+    expect(inlineLintParsed.findings.some((f) => f.rule === "report/video-playsinline")).toBe(
+      false,
+    );
+  }, 35000);
 
   test("rejects unsafe inline SVG with script or event handler", async () => {
     const specPath = join(tmpDir, "unsafe-svg-spec.json");

@@ -1309,7 +1309,11 @@ export function evaluateDomInPage(cfg: BrowserEvalConfig): unknown {
         );
       }
     }
+    const sourceEl = v.querySelector("source[src]");
+    const src = v.getAttribute("src") ?? sourceEl?.getAttribute("src") ?? "";
     return {
+      src,
+      playsinline: v.hasAttribute("playsinline"),
       controls: v.hasAttribute("controls"),
       hasSpeedSelector,
       speedOptions,

@@ -67,7 +67,7 @@ beforeAll(() => {
       <div class="kpi-card">Skip 1</div>
     </div>
     <img src="relative-chart.png" alt="chart" width="120" height="60" />
-    <video src="demo.mp4"></video>
+    <video src="data:video/mp4;base64,AAAA"></video>
   </div>
   <script>
     const k = localStorage.getItem("state");
@@ -114,7 +114,7 @@ beforeAll(() => {
         <img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==" alt="Embedded sample" width="16" height="16" />
       </div>
       <div class="video-box">
-        <video id="demo-video" controls width="320" height="180"></video>
+        <video id="demo-video" controls playsinline width="320" height="180"></video>
         <label for="speed-select">Speed</label>
         <select id="speed-select">
           <option value="0.5">0.5x</option>
@@ -153,6 +153,8 @@ describe("design lint report (real Chromium + Folio CSP)", () => {
     expect(rules.has("report/folio-csp")).toBe(true);
     expect(rules.has("report/video-controls")).toBe(true);
     expect(rules.has("report/video-speed-control")).toBe(true);
+    expect(rules.has("report/video-no-data-uri")).toBe(true);
+    expect(rules.has("report/video-playsinline")).toBe(true);
     expect(rules.has("eyebrow")).toBe(true);
     expect(rules.has("utility/no-kpi-card-row")).toBe(true);
   }, 20000);

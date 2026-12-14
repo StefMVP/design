@@ -179,6 +179,8 @@ export const DomImageInfoSchema = z.object({
 });
 
 export const DomVideoInfoSchema = z.object({
+  src: z.string().default(""),
+  playsinline: z.boolean().default(false),
   controls: z.boolean(),
   hasSpeedSelector: z.boolean(),
   speedOptions: z.array(z.string()),
