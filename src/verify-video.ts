@@ -25,6 +25,7 @@ export interface VideoCheckSummary {
   readonly durationSec: number | null;
   readonly dimensions: string | null;
   readonly failures: readonly string[];
+  readonly warnings: readonly string[];
 }
 
 export interface UrlVerifyVideoResult {
@@ -32,12 +33,14 @@ export interface UrlVerifyVideoResult {
   readonly videoCount: number;
   readonly videos: readonly VideoCheckSummary[];
   readonly failures: readonly string[];
+  readonly warnings: readonly string[];
 }
 
 export interface VerifyVideoResult {
   readonly ok: boolean;
   readonly results: readonly UrlVerifyVideoResult[];
   readonly failures: readonly string[];
+  readonly warnings: readonly string[];
 }
 
 const IOS_AUDIO_CODECS = new Set(["aac", "mp3", "alac"]);
@@ -390,8 +393,9 @@ export async function checkAvPlayerWire(
 export async function checkIosMediaContainer(
   videoUrl: string,
   options?: { readonly cookieHeader?: string; readonly timeoutMs?: number },
-): Promise<readonly string[]> {
+): Promise<{ readonly issues: readonly string[]; readonly warnings: readonly string[] }> {
   const issues: string[] = [];
+  const warnings: string[] = [];
   const headers: Record<string, string> = {};
   if (options?.cookieHeader) {
     headers.Cookie = options.cookieHeader;
@@ -399,17 +403,18 @@ export async function checkIosMediaContainer(
   const signal = AbortSignal.timeout(options?.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   const res = await fetch(videoUrl, { headers, signal });
   if (!res.ok) {
-    return [`codec check fetch failed with HTTP ${res.status}`];
+    return { issues: [`codec check fetch failed with HTTP ${res.status}`], warnings };
   }
   const bytes = new Uint8Array(await res.arrayBuffer());
 
   const faststart = checkMp4Faststart(bytes);
   if (faststart.issue) {
-    issues.push(faststart.issue);
+    // Non-faststart MP4s still play on iOS via tail Range 206 seeks; warn here and enforce strictly at creation time in av-lint.
+    warnings.push(faststart.issue);
   }
 
   if (!Bun.which("ffprobe")) {
-    return issues;
+    return { issues, warnings };
   }
 
   const tmpFile = join(tmpdir(), `design-vid-verify-${process.pid}-${crypto.randomUUID()}.mp4`);
@@ -435,20 +440,20 @@ export async function checkIosMediaContainer(
     ]);
     if (code !== 0) {
       issues.push(`ffprobe failed (exit ${code}): ${err.trim().slice(0, 200)}`);
-      return issues;
+      return { issues, warnings };
     }
     let parsedJson: unknown;
     try {
       parsedJson = JSON.parse(out);
     } catch {
       issues.push("ffprobe emitted invalid JSON");
-      return issues;
+      return { issues, warnings };
     }
     issues.push(...validateFfprobeJson(parsedJson));
   } finally {
     rmSync(tmpFile, { force: true });
   }
-  return issues;
+  return { issues, warnings };
 }
 
 async function probeVideosInFrame(
@@ -564,6 +569,7 @@ async function verifySingleUrl(
   },
 ): Promise<UrlVerifyVideoResult> {
   const failures: string[] = [];
+  const warnings: string[] = [];
   const videoSummaries: VideoCheckSummary[] = [];
   const context = await browser.newContext({
     viewport: { width: 393, height: 852 },
@@ -647,7 +653,7 @@ async function verifySingleUrl(
 
     if (framesWithVideos.length === 0) {
       failures.push(`${url}: no <video> elements found on page or inside iframes`);
-      return { url, videoCount: 0, videos: [], failures };
+      return { url, videoCount: 0, videos: [], failures, warnings };
     }
 
     const cookieHeader = buildCookieHeader(options.cookies);
@@ -659,6 +665,7 @@ async function verifySingleUrl(
       for (const v of probes) {
         const tag = `${url} [${v.id}]`;
         const videoFailures: string[] = [];
+        const videoWarnings: string[] = [];
 
         if (v.uriKind === "forbidden") {
           videoFailures.push(
@@ -712,17 +719,21 @@ async function verifySingleUrl(
             for (const issue of wire.issues) {
               videoFailures.push(`${tag} wire: ${issue}`);
             }
-            const codecIssues = await checkIosMediaContainer(v.resolvedSrc, {
+            const container = await checkIosMediaContainer(v.resolvedSrc, {
               cookieHeader,
               timeoutMs: options.timeoutMs,
             });
-            for (const issue of codecIssues) {
+            for (const issue of container.issues) {
               videoFailures.push(`${tag} codec: ${issue}`);
+            }
+            for (const warn of container.warnings) {
+              videoWarnings.push(`${tag} warn: ${warn}`);
             }
           }
         }
 
         failures.push(...videoFailures);
+        warnings.push(...videoWarnings);
         videoSummaries.push({
           id: v.id,
           frameUrl: frame.url(),
@@ -732,6 +743,7 @@ async function verifySingleUrl(
           dimensions:
             v.videoWidth > 0 && v.videoHeight > 0 ? `${v.videoWidth}x${v.videoHeight}` : null,
           failures: videoFailures,
+          warnings: videoWarnings,
         });
       }
     }
@@ -745,6 +757,7 @@ async function verifySingleUrl(
       videoCount: videoSummaries.length,
       videos: videoSummaries,
       failures,
+      warnings,
     };
   } finally {
     await context.close();
@@ -759,12 +772,14 @@ export async function verifyVideoUrls(options: VerifyVideoOptions): Promise<Veri
   const browser = await launchChromium();
   const results: UrlVerifyVideoResult[] = [];
   const allFailures: string[] = [];
+  const allWarnings: string[] = [];
 
   try {
     for (const url of options.urls) {
       const res = await verifySingleUrl(browser, url, { timeoutMs, cookies, skipPlayback });
       results.push(res);
       allFailures.push(...res.failures);
+      allWarnings.push(...res.warnings);
     }
   } finally {
     await browser.close();
@@ -774,6 +789,7 @@ export async function verifyVideoUrls(options: VerifyVideoOptions): Promise<Veri
     ok: allFailures.length === 0,
     results,
     failures: allFailures,
+    warnings: allWarnings,
   };
 }
 
@@ -782,11 +798,18 @@ export function formatVerifyVideoText(result: VerifyVideoResult): string {
   for (const r of result.results) {
     const label = `${r.videoCount} video${r.videoCount === 1 ? "" : "s"}`;
     if (r.failures.length === 0) {
-      lines.push(`PASS ${r.url} (${label}, iOS AVPlayer wire + codec + faststart verified)`);
+      const warnSuffix = r.warnings.length > 0 ? `, ${r.warnings.length} warning(s)` : "";
+      lines.push(`PASS ${r.url} (${label}, iOS AVPlayer wire + codec verified${warnSuffix})`);
+      for (const w of r.warnings) {
+        lines.push(`  WARN ${w}`);
+      }
     } else {
       lines.push(`FAIL ${r.url} (${r.failures.length} failure(s))`);
       for (const f of r.failures) {
         lines.push(`  - ${f}`);
+      }
+      for (const w of r.warnings) {
+        lines.push(`  WARN ${w}`);
       }
     }
   }
