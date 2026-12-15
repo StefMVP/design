@@ -1185,4 +1185,396 @@ describe("design lint ui (real Chromium)", () => {
     expect(bothGoodRes.code).toBe(0);
     expect(UiJsonOutputSchema.parse(JSON.parse(bothGoodRes.stdout)).findings).toEqual([]);
   }, 25000);
+
+  test("layout/hit-target-matches-visual catches email cell arrows, rowspan strips, hover cells, and inline-wrapping buttons across desktop and mobile with zero false positives", async () => {
+    const badHtml = join(tmpDir, "hit-target-bad.html");
+    const goodHtml = join(tmpDir, "hit-target-good.html");
+
+    writeFileSync(
+      badHtml,
+      `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 16px; font-family: system-ui, sans-serif; background: #ffffff; color: #161614; font-size: 14px; }
+  table { border-collapse: collapse; width: 340px; margin-bottom: 16px; }
+  td { border: 1px solid #d7dee8; vertical-align: middle; }
+  .content { padding: 14px 12px; background: #ffffff; }
+  .rc { width: 44px; padding: 16px 12px; background: #f2f4f8; text-align: center; }
+  .stats-strip { width: 40px; background: #f2f4f8; text-align: center; }
+  .row-link-cell { padding: 12px 14px; background: #ffffff; }
+  .row-link-cell:hover { background: #eaeff6; }
+  a { color: #0f2245; text-decoration: none; }
+  .a-nd { display: inline; text-decoration: none; }
+  .m-arr { display: inline-block; width: 38px; height: 38px; line-height: 38px; text-align: center; background: #f2f4f8; border-radius: 6px; color: #0f2245; }
+</style></head>
+<body>
+  <main>
+    <table>
+      <tbody>
+        <tr>
+          <td class="content">Bay 1 · Oil Change Review<br />Completed 10:14 AM</td>
+          <td class="rc"><a href="https://example.com/r1">→</a></td>
+        </tr>
+        <tr>
+          <td class="content">Bay 2 · Tire Rotation Review<br />Completed 10:28 AM</td>
+          <td class="rc"><a href="https://example.com/r2">→</a></td>
+        </tr>
+      </tbody>
+    </table>
+
+    <table>
+      <tbody>
+        <tr>
+          <td class="content">Store 101</td>
+          <td class="stats-strip" rowspan="2"><a href="https://example.com/stats">→</a></td>
+        </tr>
+        <tr>
+          <td class="content">District Avg</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <table>
+      <tbody>
+        <tr>
+          <td class="row-link-cell"><a href="https://example.com/store-101">Store 101</a></td>
+          <td class="content">$4,410</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div>
+      <a class="a-nd" href="https://example.com/mobile-row"><span class="m-arr">→</span></a>
+    </div>
+  </main>
+</body>
+</html>`,
+      "utf8",
+    );
+
+    writeFileSync(
+      goodHtml,
+      `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 16px; font-family: system-ui, sans-serif; background: #ffffff; color: #161614; font-size: 14px; }
+  table { border-collapse: collapse; width: 340px; margin-bottom: 16px; }
+  td { border: 1px solid #d7dee8; vertical-align: middle; }
+  .content { padding: 14px 12px; background: #ffffff; }
+  .rc { width: 44px; padding: 0; background: #f2f4f8; text-align: center; height: 1px; }
+  .rc a { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; min-height: 48px; color: #0f2245; text-decoration: none; }
+  .stats-strip { width: 40px; padding: 0; background: #f2f4f8; text-align: center; height: 1px; }
+  .stats-strip a { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; color: #0f2245; text-decoration: none; }
+  .row-link-cell { padding: 0; background: #ffffff; }
+  .row-link-cell:hover { background: #eaeff6; }
+  .row-link-cell a { display: block; width: 100%; padding: 12px 14px; color: #0f2245; text-decoration: none; }
+  .a-nd { display: inline-block; width: 38px; height: 38px; text-decoration: none; }
+  .m-arr { display: block; width: 38px; height: 38px; line-height: 38px; text-align: center; background: #f2f4f8; border-radius: 6px; color: #0f2245; }
+  .zebra tr:nth-child(even) td { background: #f8fafc; }
+  .zebra td { padding: 12px 14px; }
+  .zebra a { color: #0f2245; text-decoration: underline; }
+  .footer-bar { margin-top: 12px; padding: 12px 16px; background: #f1f5f9; }
+  .footer-bar a { color: #0f2245; text-decoration: none; }
+</style></head>
+<body>
+  <main>
+    <table>
+      <tbody>
+        <tr>
+          <td class="content">Bay 1 · Oil Change Review<br />Completed 10:14 AM</td>
+          <td class="rc"><a href="https://example.com/r1">→</a></td>
+        </tr>
+        <tr>
+          <td class="content">Bay 2 · Tire Rotation Review<br />Completed 10:28 AM</td>
+          <td class="rc"><a href="https://example.com/r2">→</a></td>
+        </tr>
+      </tbody>
+    </table>
+
+    <table>
+      <tbody>
+        <tr>
+          <td class="content">Store 101</td>
+          <td class="stats-strip" rowspan="2"><a href="https://example.com/stats">→</a></td>
+        </tr>
+        <tr>
+          <td class="content">District Avg</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <table>
+      <tbody>
+        <tr>
+          <td class="row-link-cell"><a href="https://example.com/store-101">Store 101</a></td>
+          <td class="content">$4,410</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div>
+      <a class="a-nd" href="https://example.com/mobile-row"><span class="m-arr">→</span></a>
+    </div>
+
+    <table class="zebra">
+      <tbody>
+        <tr>
+          <td><a href="https://example.com/s1">Store 101</a></td>
+          <td>$4,410</td>
+        </tr>
+        <tr>
+          <td><a href="https://example.com/s2">Store 102</a></td>
+          <td>$3,980</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="footer-bar">
+      <a href="mailto:support@example.com">support@example.com</a>
+    </div>
+  </main>
+</body>
+</html>`,
+      "utf8",
+    );
+
+    const badRes = await runCli(
+      [
+        "lint",
+        "ui",
+        badHtml,
+        "--profile",
+        "dev-utility",
+        "--viewports",
+        "desktop,mobile",
+        "--json",
+        "--strict-public",
+      ],
+      tmpDir,
+    );
+    expect(badRes.code).toBe(1);
+    const badParsed = UiJsonOutputSchema.parse(JSON.parse(badRes.stdout));
+    const hitFindings = badParsed.findings.filter(
+      (f) => f.rule === "layout/hit-target-matches-visual",
+    );
+    const desktopHits = hitFindings.filter((f) => f.message.startsWith("[desktop "));
+    const mobileHits = hitFindings.filter((f) => f.message.startsWith("[mobile "));
+    // 4 distinct violation groups on desktop and 4 on mobile (the 2 .rc rows group into 1 with "(2 instances)")
+    expect(desktopHits.length).toBe(4);
+    expect(mobileHits.length).toBe(4);
+    expect(
+      desktopHits.some((f) => f.message.includes("<td.rc>") && f.message.includes("2 instances")),
+    ).toBe(true);
+    expect(desktopHits.some((f) => f.message.includes("<td.stats-strip>"))).toBe(true);
+    expect(desktopHits.some((f) => f.message.includes("<td.row-link-cell>"))).toBe(true);
+    expect(
+      desktopHits.some((f) => f.message.includes("<a.a-nd>") && f.message.includes("<span.m-arr>")),
+    ).toBe(true);
+
+    const goodRes = await runCli(
+      [
+        "lint",
+        "ui",
+        goodHtml,
+        "--profile",
+        "dev-utility",
+        "--viewports",
+        "desktop,mobile",
+        "--json",
+        "--strict-public",
+      ],
+      tmpDir,
+    );
+    expect(goodRes.code).toBe(0);
+    const goodParsed = UiJsonOutputSchema.parse(JSON.parse(goodRes.stdout));
+    expect(
+      goodParsed.findings.filter((f) => f.rule === "layout/hit-target-matches-visual"),
+    ).toEqual([]);
+  }, 25000);
+
+  test("layout/no-curved-tab-underline catches bottom-underlined tabs inheriting border-radius and passes flat tabs", async () => {
+    const curvedTabHtml = join(tmpDir, "curved-tab-bad.html");
+    const flatTabHtml = join(tmpDir, "curved-tab-good.html");
+
+    const buildTabPage = (radiusCss: string): string => `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 16px; font-family: system-ui, sans-serif; background: #ffffff; color: #161614; font-size: 14px; }
+  .tabrow { display: flex; gap: 4px; background: #e7eaf2; padding: 0 8px; }
+  .tab { appearance: none; background: transparent; border: none; border-bottom: 3px solid transparent; padding: 10px 14px; font-size: 14px; color: #1f2430; cursor: pointer; ${radiusCss} }
+  .tab[aria-selected="true"] { border-bottom-color: #0f2245; color: #0f2245; font-weight: 600; }
+</style></head>
+<body>
+  <main>
+    <div class="tabrow" role="tablist" aria-label="Dashboard sections">
+      <button type="button" role="tab" aria-selected="true" class="tab">Doug Score</button>
+      <button type="button" role="tab" aria-selected="false" class="tab">Store Rank</button>
+      <button type="button" role="tab" aria-selected="false" class="tab">Live Stats</button>
+    </div>
+  </main>
+</body>
+</html>`;
+
+    writeFileSync(curvedTabHtml, buildTabPage("border-radius: 6px;"), "utf8");
+    writeFileSync(flatTabHtml, buildTabPage("border-radius: 0;"), "utf8");
+
+    const badRes = await runCli(
+      [
+        "lint",
+        "ui",
+        curvedTabHtml,
+        "--profile",
+        "dev-utility",
+        "--viewports",
+        "desktop,mobile",
+        "--json",
+        "--strict-public",
+      ],
+      tmpDir,
+    );
+    expect(badRes.code).toBe(1);
+    const badParsed = UiJsonOutputSchema.parse(JSON.parse(badRes.stdout));
+    const tabFindings = badParsed.findings.filter(
+      (f) => f.rule === "layout/no-curved-tab-underline",
+    );
+    expect(tabFindings.length).toBe(2);
+    expect(tabFindings.some((f) => f.message.startsWith("[desktop "))).toBe(true);
+    expect(tabFindings.some((f) => f.message.startsWith("[mobile "))).toBe(true);
+
+    const goodRes = await runCli(
+      [
+        "lint",
+        "ui",
+        flatTabHtml,
+        "--profile",
+        "dev-utility",
+        "--viewports",
+        "desktop,mobile",
+        "--json",
+        "--strict-public",
+      ],
+      tmpDir,
+    );
+    expect(goodRes.code).toBe(0);
+    expect(UiJsonOutputSchema.parse(JSON.parse(goodRes.stdout)).findings).toEqual([]);
+  }, 25000);
+
+  test("layout/hit-target-matches-visual ignores inherited cursor: pointer from clickable rows/cards while catching own cursor: pointer containers", async () => {
+    const inheritedCleanHtml = join(tmpDir, "hit-target-inherited-cursor-clean.html");
+    const ownCursorBadHtml = join(tmpDir, "hit-target-own-cursor-bad.html");
+
+    writeFileSync(
+      inheritedCleanHtml,
+      `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 16px; font-family: system-ui, sans-serif; background: #ffffff; color: #161614; font-size: 14px; }
+  table { border-collapse: collapse; width: 340px; margin-bottom: 16px; }
+  td { border: 1px solid #d7dee8; padding: 12px; background: #ffffff; }
+  .pill { display: inline-flex; align-items: center; padding: 6px 12px; border: 1px solid #94a3b8; border-radius: 6px; background: #ffffff; color: #161614; font-size: 13px; cursor: pointer; }
+  .card { width: 320px; border: 1px solid #d7dee8; border-radius: 8px; padding: 12px; background: #ffffff; }
+  .card h3 { margin: 0 0 8px; font-size: 15px; }
+</style></head>
+<body>
+  <main>
+    <table>
+      <tbody>
+        <tr style="cursor: pointer">
+          <td><button type="button" class="pill">Show Report</button></td>
+          <td>Store 202</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="card" style="cursor: pointer">
+      <h3>Card title</h3>
+      <div style="padding: 12px">
+        <button type="button" class="pill">View</button>
+      </div>
+    </div>
+  </main>
+</body>
+</html>`,
+      "utf8",
+    );
+
+    writeFileSync(
+      ownCursorBadHtml,
+      `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 16px; font-family: system-ui, sans-serif; background: #ffffff; color: #161614; font-size: 14px; }
+  table { border-collapse: collapse; width: 340px; margin-bottom: 16px; }
+  td { border: 1px solid #d7dee8; background: #ffffff; }
+  a { color: #0f2245; text-decoration: none; }
+</style></head>
+<body>
+  <main>
+    <table>
+      <tbody>
+        <tr>
+          <td class="click-cell" style="cursor: pointer; padding: 12px"><a href="/r">→</a></td>
+          <td style="padding: 12px">Score</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="click-box" style="cursor: pointer; padding: 12px; width: 220px;">
+      <div><a href="/r">Open</a></div>
+    </div>
+  </main>
+</body>
+</html>`,
+      "utf8",
+    );
+
+    const cleanRes = await runCli(
+      [
+        "lint",
+        "ui",
+        inheritedCleanHtml,
+        "--profile",
+        "dev-utility",
+        "--viewports",
+        "desktop,mobile",
+        "--json",
+        "--strict-public",
+      ],
+      tmpDir,
+    );
+    expect(cleanRes.code).toBe(0);
+    const cleanParsed = UiJsonOutputSchema.parse(JSON.parse(cleanRes.stdout));
+    expect(
+      cleanParsed.findings.filter((f) => f.rule === "layout/hit-target-matches-visual"),
+    ).toEqual([]);
+
+    const badRes = await runCli(
+      [
+        "lint",
+        "ui",
+        ownCursorBadHtml,
+        "--profile",
+        "dev-utility",
+        "--viewports",
+        "desktop,mobile",
+        "--json",
+        "--strict-public",
+      ],
+      tmpDir,
+    );
+    expect(badRes.code).toBe(1);
+    const badParsed = UiJsonOutputSchema.parse(JSON.parse(badRes.stdout));
+    const hits = badParsed.findings.filter((f) => f.rule === "layout/hit-target-matches-visual");
+    const desktopHits = hits.filter((f) => f.message.startsWith("[desktop "));
+    const mobileHits = hits.filter((f) => f.message.startsWith("[mobile "));
+    expect(desktopHits.length).toBe(2);
+    expect(mobileHits.length).toBe(2);
+    expect(desktopHits.some((f) => f.message.includes("<td.click-cell>"))).toBe(true);
+    expect(desktopHits.some((f) => f.message.includes("<div.click-box>"))).toBe(true);
+  }, 25000);
 });

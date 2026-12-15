@@ -1313,6 +1313,472 @@ export function evaluateDomInPage(cfg: BrowserEvalConfig): unknown {
     }
   }
 
+  // 4d-v. Hit target matches visual button/cell shape (all viewports, all profiles)
+  {
+    const parseRgba = (colorStr: string): [number, number, number, number] | null => {
+      const m = colorStr.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/);
+      if (!m) return null;
+      return [
+        Number(m[1]),
+        Number(m[2]),
+        Number(m[3]),
+        m[4] !== undefined ? Number.parseFloat(m[4]) : 1,
+      ];
+    };
+    const isTransparentColor = (colorStr: string): boolean => {
+      if (!colorStr || colorStr === "transparent" || colorStr === "rgba(0, 0, 0, 0)") return true;
+      const parsed = parseRgba(colorStr);
+      return !parsed || parsed[3] < 0.05;
+    };
+    const colorsDiffer = (c1: string, c2: string): boolean => {
+      const t1 = isTransparentColor(c1);
+      const t2 = isTransparentColor(c2);
+      if (t1 && t2) return false;
+      if (t1 !== t2) return true;
+      const p1 = parseRgba(c1);
+      const p2 = parseRgba(c2);
+      if (!p1 || !p2) return c1 !== c2;
+      return (
+        Math.abs(p1[0] - p2[0]) >= 8 ||
+        Math.abs(p1[1] - p2[1]) >= 8 ||
+        Math.abs(p1[2] - p2[2]) >= 8 ||
+        Math.abs(p1[3] - p2[3]) >= 0.08
+      );
+    };
+    const effectiveBgColor = (el: Element | null): string => {
+      let cur: Element | null = el;
+      while (cur) {
+        const bg = getComputedStyle(cur).backgroundColor;
+        if (!isTransparentColor(bg)) return bg;
+        cur = cur.parentElement;
+      }
+      return "rgb(255, 255, 255)";
+    };
+    const hasOwnBg = (cs: CSSStyleDeclaration): boolean =>
+      !isTransparentColor(cs.backgroundColor) ||
+      (Boolean(cs.backgroundImage) && cs.backgroundImage !== "none");
+    const hasVisibleBorder = (cs: CSSStyleDeclaration): boolean => {
+      const sides: readonly [string, string, string][] = [
+        [cs.borderTopWidth, cs.borderTopStyle, cs.borderTopColor],
+        [cs.borderRightWidth, cs.borderRightStyle, cs.borderRightColor],
+        [cs.borderBottomWidth, cs.borderBottomStyle, cs.borderBottomColor],
+        [cs.borderLeftWidth, cs.borderLeftStyle, cs.borderLeftColor],
+      ];
+      return sides.some(
+        ([w, st, col]) =>
+          (Number.parseFloat(w) || 0) >= 0.5 &&
+          st !== "none" &&
+          st !== "hidden" &&
+          !isTransparentColor(col),
+      );
+    };
+    const maxBorderRadius = (cs: CSSStyleDeclaration): number =>
+      Math.max(
+        Number.parseFloat(cs.borderTopLeftRadius) || 0,
+        Number.parseFloat(cs.borderTopRightRadius) || 0,
+        Number.parseFloat(cs.borderBottomLeftRadius) || 0,
+        Number.parseFloat(cs.borderBottomRightRadius) || 0,
+      );
+    const hasOwnVisualSurface = (el: Element): boolean => {
+      const cs = getComputedStyle(el);
+      if (cs.backgroundImage && cs.backgroundImage !== "none") return true;
+      if (
+        !isTransparentColor(cs.backgroundColor) &&
+        colorsDiffer(cs.backgroundColor, effectiveBgColor(el.parentElement))
+      ) {
+        return true;
+      }
+      if (hasVisibleBorder(cs)) return true;
+      if (cs.boxShadow && cs.boxShadow !== "none") return true;
+      return false;
+    };
+    const shortTagSel = (el: Element): string => {
+      const tag = el.tagName.toLowerCase();
+      const cls =
+        typeof el.className === "string" && el.className.trim()
+          ? `.${el.className.trim().split(/\s+/).slice(0, 2).join(".")}`
+          : "";
+      return `<${tag}${cls}>`;
+    };
+    const normText = (el: Element): string =>
+      (el instanceof HTMLElement ? el.innerText : (el.textContent ?? ""))
+        .replace(/\s+/g, " ")
+        .trim();
+    const visibleMediaCount = (el: Element): number => {
+      let count = 0;
+      for (const m of el.querySelectorAll("img, svg, canvas, video")) {
+        if (visible(m)) count += 1;
+      }
+      return count;
+    };
+
+    // Collect CSS :hover selectors with visual affordance properties on the final compound selector
+    const hoverAffordanceProps = [
+      "background",
+      "background-color",
+      "background-image",
+      "border",
+      "border-color",
+      "border-top-color",
+      "border-right-color",
+      "border-bottom-color",
+      "border-left-color",
+      "box-shadow",
+      "opacity",
+      "outline",
+      "outline-color",
+      "transform",
+      "filter",
+      "cursor",
+    ];
+    const splitSelectorList = (selectorText: string): string[] => {
+      const out: string[] = [];
+      let depthParen = 0;
+      let depthBracket = 0;
+      let start = 0;
+      for (let i = 0; i < selectorText.length; i += 1) {
+        const ch = selectorText[i];
+        if (ch === "(") depthParen += 1;
+        else if (ch === ")" && depthParen > 0) depthParen -= 1;
+        else if (ch === "[") depthBracket += 1;
+        else if (ch === "]" && depthBracket > 0) depthBracket -= 1;
+        else if (ch === "," && depthParen === 0 && depthBracket === 0) {
+          out.push(selectorText.slice(start, i).trim());
+          start = i + 1;
+        }
+      }
+      const tail = selectorText.slice(start).trim();
+      if (tail) out.push(tail);
+      return out;
+    };
+    const extractFinalHoverBase = (selector: string): string | null => {
+      if (!selector.includes(":hover")) return null;
+      let depthParen = 0;
+      let depthBracket = 0;
+      let lastCombIdx = -1;
+      for (let i = 0; i < selector.length; i += 1) {
+        const ch = selector[i];
+        if (ch === "(") depthParen += 1;
+        else if (ch === ")" && depthParen > 0) depthParen -= 1;
+        else if (ch === "[") depthBracket += 1;
+        else if (ch === "]" && depthBracket > 0) depthBracket -= 1;
+        else if (
+          depthParen === 0 &&
+          depthBracket === 0 &&
+          (ch === " " || ch === ">" || ch === "+" || ch === "~")
+        ) {
+          lastCombIdx = i;
+        }
+      }
+      const prefix = selector.slice(0, lastCombIdx + 1);
+      const lastCompound = selector.slice(lastCombIdx + 1).trim();
+      if (!/:hover(?![a-zA-Z0-9_-])/.test(lastCompound)) return null;
+      if (/::/.test(lastCompound)) return null;
+      const cleanedLast = lastCompound
+        .replace(/:hover(?![a-zA-Z0-9_-])/g, "")
+        .replace(/:(?:focus|focus-visible|focus-within|active)(?![a-zA-Z0-9_-])/g, "")
+        .trim();
+      if (!cleanedLast || cleanedLast === "*") return null;
+      const base = `${prefix}${cleanedLast}`.trim();
+      if (!base || /^(?:html|body|tr|\*)$/i.test(base)) return null;
+      return base;
+    };
+    const hoverBaseSelectorSet = new Set<string>();
+    const collectHoverRules = (rules: CSSRuleList): void => {
+      for (const rule of Array.from(rules)) {
+        if (rule.type === CSSRule.STYLE_RULE) {
+          const styleRule = rule as CSSStyleRule;
+          if (!styleRule.selectorText.includes(":hover")) continue;
+          const hasAffordance = hoverAffordanceProps.some(
+            (prop) => styleRule.style.getPropertyValue(prop).trim() !== "",
+          );
+          if (!hasAffordance) continue;
+          for (const sel of splitSelectorList(styleRule.selectorText)) {
+            const base = extractFinalHoverBase(sel);
+            if (base) hoverBaseSelectorSet.add(base);
+          }
+        } else if (rule.type === CSSRule.MEDIA_RULE) {
+          const mediaRule = rule as CSSMediaRule;
+          const cond = mediaRule.conditionText || mediaRule.media.mediaText;
+          if (!cond || window.matchMedia(cond).matches) {
+            collectHoverRules(mediaRule.cssRules);
+          }
+        } else if (rule.type === CSSRule.SUPPORTS_RULE) {
+          const supportsRule = rule as CSSSupportsRule;
+          if (
+            typeof CSS === "undefined" ||
+            !supportsRule.conditionText ||
+            CSS.supports(supportsRule.conditionText)
+          ) {
+            collectHoverRules(supportsRule.cssRules);
+          }
+        } else if ("cssRules" in rule && rule.cssRules) {
+          collectHoverRules(rule.cssRules as CSSRuleList);
+        }
+      }
+    };
+    for (const sheet of Array.from(document.styleSheets)) {
+      try {
+        if (sheet.cssRules) collectHoverRules(sheet.cssRules);
+      } catch {
+        // Cross-origin stylesheet cannot be read
+      }
+    }
+    const hoverBaseSelectors = [...hoverBaseSelectorSet];
+    const hasOwnCursorPointer = (el: Element): boolean =>
+      getComputedStyle(el).cursor === "pointer" &&
+      (!el.parentElement || getComputedStyle(el.parentElement).cursor !== "pointer");
+    const matchesHoverAffordance = (el: Element): boolean => {
+      if (hasOwnCursorPointer(el)) return true;
+      for (const sel of hoverBaseSelectors) {
+        try {
+          if (el.matches(sel)) return true;
+        } catch {
+          // Ignore invalid selector
+        }
+      }
+      return false;
+    };
+
+    const containerTags = new Set(["TD", "TH", "DIV", "LI", "SPAN", "LABEL"]);
+    const interactiveDescSel =
+      'a[href], button, input, select, textarea, [role="button"], [role="link"], [role="tab"], [tabindex]:not([tabindex="-1"])';
+    const tableIds = new WeakMap<Element, number>();
+    let nextTableId = 1;
+    const getTableId = (tbl: Element): number => {
+      let id = tableIds.get(tbl);
+      if (id === undefined) {
+        id = nextTableId;
+        nextTableId += 1;
+        tableIds.set(tbl, id);
+      }
+      return id;
+    };
+
+    interface HitMismatchGroup {
+      count: number;
+      sampleMessage: string;
+    }
+    const mismatchGroups = new Map<string, HitMismatchGroup>();
+    const recordMismatch = (groupKey: string, sampleMessage: string): void => {
+      const existing = mismatchGroups.get(groupKey);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        mismatchGroups.set(groupKey, { count: 1, sampleMessage });
+      }
+    };
+
+    for (const el of document.querySelectorAll('a[href], button, [role="button"], [role="link"]')) {
+      if (!visible(el)) continue;
+      if (el.closest('[data-allow-hit-target-mismatch="true"]')) continue;
+      if (
+        (el instanceof HTMLButtonElement && el.disabled) ||
+        el.getAttribute("aria-disabled") === "true"
+      ) {
+        continue;
+      }
+      const elRect = el.getBoundingClientRect();
+      if (elRect.width < 2 || elRect.height < 2) continue;
+      const elCs = getComputedStyle(el);
+
+      // Mode A: Inline interactive smaller than a styled/visual non-positioned descendant box
+      let matchedModeA = false;
+      if (elCs.display === "inline") {
+        let worstChild: { child: Element; rect: DOMRect; diff: number } | null = null;
+        for (const child of el.querySelectorAll("*")) {
+          if (!visible(child)) continue;
+          const childCs = getComputedStyle(child);
+          if (childCs.position !== "static" && childCs.position !== "relative") continue;
+          const isImgOrSvg = child.tagName === "IMG" || child.tagName.toLowerCase() === "svg";
+          const isVisualBox = childCs.display !== "inline" || isImgOrSvg;
+          if (!isVisualBox) continue;
+          const childRect = child.getBoundingClientRect();
+          const diffW = childRect.width - elRect.width;
+          const diffH = childRect.height - elRect.height;
+          if (diffW > 5 || diffH > 5) {
+            const diff = Math.max(diffW, diffH);
+            if (!worstChild || diff > worstChild.diff) {
+              worstChild = { child, rect: childRect, diff };
+            }
+          }
+        }
+        if (worstChild) {
+          matchedModeA = true;
+          const groupKey = `modeA|${shortTagSel(el)}|${shortTagSel(worstChild.child)}`;
+          recordMismatch(
+            groupKey,
+            `hit target ${shortTagSel(el)} ${labelFor(el)} (${Math.round(elRect.width)}x${Math.round(elRect.height)}px, display: inline) is smaller than styled child ${shortTagSel(worstChild.child)} (${Math.round(worstChild.rect.width)}x${Math.round(worstChild.rect.height)}px)`,
+          );
+        }
+      }
+      if (matchedModeA) continue;
+
+      // Mode B: Interactive smaller than enclosing visual container
+      const elText = normText(el);
+      const elMediaCount = visibleMediaCount(el);
+      const href = (el.getAttribute("href") ?? "").trim().toLowerCase();
+      const isMailtoOrTel = href.startsWith("mailto:") || href.startsWith("tel:");
+      const isUnderlined = elCs.textDecorationLine.includes("underline");
+      let elHasSurfaceCached: boolean | null = null;
+      const getElOrChildHasSurface = (): boolean => {
+        if (elHasSurfaceCached !== null) return elHasSurfaceCached;
+        elHasSurfaceCached =
+          hasOwnVisualSurface(el) ||
+          [...el.querySelectorAll("*")].some((d) => visible(d) && hasOwnVisualSurface(d));
+        return elHasSurfaceCached;
+      };
+
+      let cur: Element | null = el.parentElement;
+      for (let step = 0; step < 2 && cur; step += 1) {
+        if (cur.closest('[data-allow-hit-target-mismatch="true"]')) break;
+        if (!visible(cur)) break;
+        const pTag = cur.tagName;
+        const canCheckContainer = containerTags.has(pTag);
+
+        if (canCheckContainer) {
+          const pRole = cur.getAttribute("role");
+          const pInteractiveSelf =
+            pRole === "button" ||
+            pRole === "link" ||
+            pRole === "tab" ||
+            (cur.hasAttribute("tabindex") && cur.getAttribute("tabindex") !== "-1");
+          if (!pInteractiveSelf) {
+            const hasOtherInteractive = [...cur.querySelectorAll(interactiveDescSel)].some(
+              (d) => d !== el && !el.contains(d) && visible(d),
+            );
+            if (hasOtherInteractive) break;
+
+            if (normText(cur) !== elText || visibleMediaCount(cur) !== elMediaCount) {
+              break;
+            }
+
+            const pRect = cur.getBoundingClientRect();
+            const pCs = getComputedStyle(cur);
+            const pInnerW = Math.max(
+              0,
+              pRect.width -
+                (Number.parseFloat(pCs.borderLeftWidth) || 0) -
+                (Number.parseFloat(pCs.borderRightWidth) || 0),
+            );
+            const pInnerH = Math.max(
+              0,
+              pRect.height -
+                (Number.parseFloat(pCs.borderTopWidth) || 0) -
+                (Number.parseFloat(pCs.borderBottomWidth) || 0),
+            );
+            const gapW = pInnerW - elRect.width;
+            const gapH = pInnerH - elRect.height;
+            const pArea = pInnerW * pInnerH;
+            const eArea = elRect.width * elRect.height;
+            const coverage = pArea > 0 ? Math.min(1, eArea / pArea) : 1;
+
+            const sizeMismatch =
+              (gapW > 6 || gapH > 6) && (coverage < 0.85 || gapW >= 12 || gapH >= 12);
+
+            if (sizeMismatch) {
+              const signalA = matchesHoverAffordance(cur);
+              let signalB = false;
+              if (!signalA && !isMailtoOrTel && !isUnderlined && !getElOrChildHasSurface()) {
+                if (pTag === "TD" || pTag === "TH") {
+                  if (hasOwnBg(pCs)) {
+                    const tr = cur.closest("tr");
+                    const siblings = tr
+                      ? [...tr.children].filter(
+                          (c) =>
+                            (c.tagName === "TD" || c.tagName === "TH") && c !== cur && visible(c),
+                        )
+                      : [];
+                    if (siblings.length > 0) {
+                      signalB =
+                        (Boolean(pCs.backgroundImage) && pCs.backgroundImage !== "none") ||
+                        siblings.some((sib) =>
+                          colorsDiffer(pCs.backgroundColor, effectiveBgColor(sib)),
+                        );
+                    } else if (pInnerW <= 640 && pInnerH <= 360) {
+                      const tbl = cur.closest("table");
+                      const refEl = tbl?.parentElement ?? cur.parentElement;
+                      signalB =
+                        (Boolean(pCs.backgroundImage) && pCs.backgroundImage !== "none") ||
+                        colorsDiffer(pCs.backgroundColor, effectiveBgColor(refEl));
+                    }
+                  }
+                } else if (pInnerW >= 16 && pInnerH >= 16 && pInnerW <= 640 && pInnerH <= 360) {
+                  const distinctBg =
+                    hasOwnBg(pCs) &&
+                    ((Boolean(pCs.backgroundImage) && pCs.backgroundImage !== "none") ||
+                      colorsDiffer(pCs.backgroundColor, effectiveBgColor(cur.parentElement)));
+                  const roundedBorder = hasVisibleBorder(pCs) && maxBorderRadius(pCs) > 0;
+                  signalB = distinctBg || roundedBorder;
+                }
+              }
+
+              if (signalA || signalB) {
+                const pct = Math.round(coverage * 100);
+                const signalTag = signalA ? "hover/pointer container" : "styled visual container";
+                const hasContainerClass =
+                  typeof cur.className === "string" && cur.className.trim().length > 0;
+                let groupKey: string;
+                if ((pTag === "TD" || pTag === "TH") && !hasContainerClass) {
+                  const tbl = cur.closest("table");
+                  const tr = cur.closest("tr");
+                  const colIdx = tr ? [...tr.children].indexOf(cur) : -1;
+                  groupKey = `modeB|${tbl ? `t${getTableId(tbl)}` : "td"}|c${colIdx}|${shortTagSel(cur)}|${shortTagSel(el)}`;
+                } else {
+                  groupKey = `modeB|${shortTagSel(cur)}|${shortTagSel(el)}`;
+                }
+                recordMismatch(
+                  groupKey,
+                  `hit target ${shortTagSel(el)} ${labelFor(el)} (${Math.round(elRect.width)}x${Math.round(elRect.height)}px) is smaller than ${signalTag} ${shortTagSel(cur)} (${Math.round(pInnerW)}x${Math.round(pInnerH)}px, ${pct}% area)`,
+                );
+                break;
+              }
+            }
+          }
+        }
+
+        // Only walk past an unstyled transparent wrapper
+        if (hasOwnVisualSurface(cur) || matchesHoverAffordance(cur)) {
+          break;
+        }
+        cur = cur.parentElement;
+      }
+    }
+
+    for (const group of mismatchGroups.values()) {
+      const suffix = group.count > 1 ? ` (${group.count} instances)` : "";
+      faults.push(["layout/hit-target-matches-visual", `${group.sampleMessage}${suffix}`]);
+    }
+
+    // 4d-vi. Flat bottom-underlined tabs must not inherit curved bottom border-radius
+    for (const tab of document.querySelectorAll('[role="tab"]')) {
+      if (!visible(tab)) continue;
+      if (tab.closest('[data-allow-curved-tab-underline="true"]')) continue;
+      const cs = getComputedStyle(tab);
+      const bBottom = Number.parseFloat(cs.borderBottomWidth) || 0;
+      const bTop = Number.parseFloat(cs.borderTopWidth) || 0;
+      const bLeft = Number.parseFloat(cs.borderLeftWidth) || 0;
+      const bRight = Number.parseFloat(cs.borderRightWidth) || 0;
+      const rBL = Number.parseFloat(cs.borderBottomLeftRadius) || 0;
+      const rBR = Number.parseFloat(cs.borderBottomRightRadius) || 0;
+      if (
+        bBottom >= 2 &&
+        cs.borderBottomStyle !== "none" &&
+        cs.borderBottomStyle !== "hidden" &&
+        !isTransparentColor(cs.borderBottomColor) &&
+        bTop <= 0.5 &&
+        bLeft <= 0.5 &&
+        bRight <= 0.5 &&
+        (rBL > 1 || rBR > 1)
+      ) {
+        faults.push([
+          "layout/no-curved-tab-underline",
+          `tab ${labelFor(tab)} draws a ${Math.round(bBottom)}px bottom-only underline with curved bottom radius (${Math.round(Math.max(rBL, rBR))}px); set border-radius: 0 on flat bottom-underlined tabs`,
+        ]);
+      }
+    }
+  }
+
   // 4e. Mobile dialog/sheet navbar slice and right-aligned action bar check
   if (window.innerWidth <= 500) {
     const sheets = [

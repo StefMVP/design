@@ -25,6 +25,8 @@ export const VIEWPORT_SCOPED_RULES = new Set([
   "layout/no-placeholder-clip",
   "layout/no-sibling-overlap",
   "layout/no-clipped-controls",
+  "layout/hit-target-matches-visual",
+  "layout/no-curved-tab-underline",
   "layout/sibling-button-ratio",
   "layout/logo-min-ink-height",
   "layout/no-left-sidebar",
@@ -39,6 +41,10 @@ export const VIEWPORT_SCOPED_RULES = new Set([
 const RULE_FIX_HINTS: Readonly<Record<string, string>> = {
   "layout/no-clipped-controls":
     "Allow controls to wrap, apply min-width: 0, or enable overflow-x: auto instead of clipping interactive controls inside overflow-x: hidden/clip containers",
+  "layout/hit-target-matches-visual":
+    "Make the interactive element (<a> or <button>) fill the entire visual button/cell surface (e.g. display: block/inline-block with full width/height and move padding onto the interactive element instead of its wrapper)",
+  "layout/no-curved-tab-underline":
+    'Set border-radius: 0 on flat bottom-underlined [role="tab"] elements so inherited button rounding does not curve the active underline upward',
   "layout/no-filter-pileup":
     "Collapse stacked filter pills, dropdowns, and search controls onto a single compact row using a Filters button (with active-count badge) opening a popover/sheet, or a single-row horizontal scroll strip",
   "layout/no-desktop-table-overflow":

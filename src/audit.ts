@@ -492,6 +492,36 @@ export function generateSuggestedRules(
     });
   }
 
+  const hitTargetMismatch = rollup.findings_by_rule["layout/hit-target-matches-visual"];
+  if (hitTargetMismatch && hitTargetMismatch.count >= 1) {
+    suggestions.push({
+      id: "layout/hit-target-matches-visual",
+      severity: "error",
+      title: "Match interactive hit targets to their visual button or cell shape",
+      reason: `Hit-target vs visual shape mismatches were detected ${hitTargetMismatch.count} time(s) across ${hitTargetMismatch.routes.length} route(s).`,
+      evidence: hitTargetMismatch.routes.map(
+        (r) => `route:${r} (${hitTargetMismatch.viewports.join(",")})`,
+      ),
+      fix_hint:
+        "Move visual padding onto the interactive <a>/<button> and use display: block or full width/height so the entire visual shape is clickable.",
+    });
+  }
+
+  const curvedTabUnderline = rollup.findings_by_rule["layout/no-curved-tab-underline"];
+  if (curvedTabUnderline && curvedTabUnderline.count >= 1) {
+    suggestions.push({
+      id: "layout/no-curved-tab-underline",
+      severity: "error",
+      title: "Remove corner rounding on flat bottom-underlined tabs",
+      reason: `Curved bottom-underlined tabs were detected ${curvedTabUnderline.count} time(s) across ${curvedTabUnderline.routes.length} route(s).`,
+      evidence: curvedTabUnderline.routes.map(
+        (r) => `route:${r} (${curvedTabUnderline.viewports.join(",")})`,
+      ),
+      fix_hint:
+        'Set border-radius: 0 on flat bottom-underlined [role="tab"] elements so inherited button rounding does not curve the underline corners upward.',
+    });
+  }
+
   const contrast = rollup.findings_by_rule["wcag/text-contrast"];
   if (contrast && contrast.count >= 2) {
     suggestions.push({
