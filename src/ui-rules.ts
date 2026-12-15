@@ -26,6 +26,7 @@ export const VIEWPORT_SCOPED_RULES = new Set([
   "layout/no-sibling-overlap",
   "layout/no-clipped-controls",
   "layout/hit-target-matches-visual",
+  "layout/child-squeezed-below-declared",
   "layout/no-curved-tab-underline",
   "layout/sibling-button-ratio",
   "layout/logo-min-ink-height",
@@ -43,6 +44,8 @@ const RULE_FIX_HINTS: Readonly<Record<string, string>> = {
     "Allow controls to wrap, apply min-width: 0, or enable overflow-x: auto instead of clipping interactive controls inside overflow-x: hidden/clip containers",
   "layout/hit-target-matches-visual":
     "Make the interactive element (<a> or <button>) fill the entire visual button/cell surface (e.g. display: block/inline-block with full width/height and move padding onto the interactive element instead of its wrapper)",
+  "layout/child-squeezed-below-declared":
+    "Give the control or text its declared width: size the parent grid/flex track to fit (or use auto/minmax(max-content, ...)), add flex-shrink: 0 / shrink-0 to fixed-size icon buttons, and let headers, pills, and data-nowrap cells fit their text",
   "layout/no-curved-tab-underline":
     'Set border-radius: 0 on flat bottom-underlined [role="tab"] elements so inherited button rounding does not curve the active underline upward',
   "layout/no-filter-pileup":

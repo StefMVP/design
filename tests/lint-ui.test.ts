@@ -1577,4 +1577,111 @@ describe("design lint ui (real Chromium)", () => {
     expect(desktopHits.some((f) => f.message.includes("<td.click-cell>"))).toBe(true);
     expect(desktopHits.some((f) => f.message.includes("<div.click-box>"))).toBe(true);
   }, 25000);
+
+  test("layout/child-squeezed-below-declared catches squeezed icon buttons, clipped pills/headers, and wrapped nowrap cells while passing ellipsis cells", async () => {
+    const squeezeBadHtml = join(tmpDir, "squeeze-bad.html");
+    const squeezeGoodHtml = join(tmpDir, "squeeze-good.html");
+    const squeezeStyle = (variant: "bad" | "good"): string => `
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 16px; font-family: system-ui, sans-serif; background: #ffffff; color: #161614; font-size: 14px; }
+  .users-row { display: grid; grid-template-columns: minmax(0, 1fr) ${variant === "bad" ? "124px" : "auto"}; gap: 8px; width: 520px; align-items: center; }
+  .actions { display: flex; gap: 6px; justify-content: flex-end; }
+  .btn { height: 36px; padding: 0 12px; border: 1px solid #c7d0dc; border-radius: 6px; background: #ffffff; color: #161614; font: inherit; }
+  .icon-btn { width: 36px; height: 36px;${variant === "bad" ? "" : " flex-shrink: 0;"} padding: 0 5px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid #c7d0dc; border-radius: 6px; background: #ffffff; }
+  .icon-btn svg { width: 16px; height: 16px; flex-shrink: 0; }
+  .hw { width: 220px; display: flex; gap: 8px; align-items: center; }
+  .hardware-pill { display: inline-block;${variant === "bad" ? " width: 80px; overflow: hidden;" : ""} white-space: nowrap; padding: 2px 8px; border-radius: 999px; background: #fdecec; color: #8a1c1c; font-size: 12px; }
+  table.people { table-layout: fixed; width: ${variant === "bad" ? "360px" : "640px"}; border-collapse: collapse; margin-top: 16px; }
+  table.people th, table.people td { border-bottom: 1px solid #e2e8f0; padding: 6px 8px; text-align: left; }
+  table.people th { overflow: hidden; white-space: nowrap; }
+  th.col-primary { width: ${variant === "bad" ? "48px" : "88px"}; }
+  th.col-no { width: 34px; padding: 6px 12px; }
+  table.people th.col-no { overflow: visible; }
+  td.email { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }`;
+    const squeezeBody = (address: string): string => `
+  <main>
+    <div class="users-row">
+      <span>Jane Owner</span>
+      <div class="actions">
+        <button class="btn" type="button">Resend invite</button>
+        <button class="icon-btn" type="button" aria-label="Remove"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3l10 10M13 3L3 13" stroke="#161614"/></svg></button>
+      </div>
+    </div>
+    <div class="hw"><span>Front door</span><span class="hardware-pill">Device missing</span></div>
+    <table class="people">
+      <thead><tr><th class="col-no">No.</th><th>Name</th><th class="col-primary">Primary</th><th>Email</th><th>Address</th></tr></thead>
+      <tbody><tr><td>1</td><td>Jane Owner</td><td>Yes</td><td class="email">jane.owner.with.a.very.long.mailbox@example-company.com</td><td data-nowrap>${address}</td></tr></tbody>
+    </table>
+  </main>`;
+    const squeezePage = (variant: "bad" | "good", address: string): string =>
+      `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><style>${squeezeStyle(variant)}
+</style></head>
+<body>${squeezeBody(address)}
+</body>
+</html>`;
+
+    // H27 live defects: 36px Remove icon button flex-shrunk inside a 124px grid track,
+    // clipped "Device missing" pill, clipped "Primary" th, wrapped data-nowrap address cell.
+    writeFileSync(
+      squeezeBadHtml,
+      squeezePage("bad", "1234 North Riverside Avenue, Springfield"),
+      "utf8",
+    );
+    // Fixed: auto track + flex-shrink: 0, pill fits, wider th, short nowrap cell. Also holds
+    // an intentional ellipsis email td and a "No." th that spills only into its own padding.
+    writeFileSync(squeezeGoodHtml, squeezePage("good", "1234 N Riverside Ave"), "utf8");
+
+    const args = (file: string): string[] => [
+      "lint",
+      "ui",
+      file,
+      "--profile",
+      "dev-utility",
+      "--viewports",
+      "desktop,tablet-landscape",
+      "--json",
+      "--strict-public",
+    ];
+
+    const badRes = await runCli(args(squeezeBadHtml), tmpDir);
+    expect(badRes.code).toBe(1);
+    const badParsed = UiJsonOutputSchema.parse(JSON.parse(badRes.stdout));
+    const hits = badParsed.findings.filter(
+      (f) => f.rule === "layout/child-squeezed-below-declared",
+    );
+    for (const prefix of ["[desktop ", "[tablet-landscape 1024x768]"]) {
+      const vpHits = hits.filter((f) => f.message.startsWith(prefix));
+      expect(vpHits.length).toBe(4);
+      const squeezed = vpHits.find((f) => f.message.includes('control "Remove" <button.icon-btn>'));
+      expect(squeezed?.message).toContain("below its declared 36px width");
+      const renderedPx = Number(squeezed?.message.match(/rendered (\d+)px/)?.[1]);
+      expect(renderedPx).toBeLessThan(36 * 0.9);
+      expect(
+        vpHits.some(
+          (f) =>
+            f.message.includes('pill "Device missing" <span.hardware-pill>') &&
+            f.message.includes("text clipped"),
+        ),
+      ).toBe(true);
+      expect(
+        vpHits.some(
+          (f) =>
+            f.message.includes('th "Primary" <th.col-primary>') &&
+            f.message.includes("text clipped"),
+        ),
+      ).toBe(true);
+      const wrapped = vpHits.find((f) => f.message.includes("marked data-nowrap wraps onto"));
+      expect(Number(wrapped?.message.match(/wraps onto (\d+) lines/)?.[1])).toBeGreaterThanOrEqual(
+        2,
+      );
+    }
+    expect(hits.every((f) => (f.fix_hint ?? "").length > 0)).toBe(true);
+
+    const goodRes = await runCli(args(squeezeGoodHtml), tmpDir);
+    expect(goodRes.code).toBe(0);
+    const goodParsed = UiJsonOutputSchema.parse(JSON.parse(goodRes.stdout));
+    expect(goodParsed.findings).toEqual([]);
+  }, 25000);
 });

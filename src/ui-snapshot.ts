@@ -1313,6 +1313,222 @@ export function evaluateDomInPage(cfg: BrowserEvalConfig): unknown {
     }
   }
 
+  // 4d-iv-b. Child squeezed below declared size (all viewports, all profiles)
+  // (a) Controls with an explicit CSS width rendered < 90% of it (e.g. 36px icon button
+  //     flex-shrunk to 28px inside a 124px grid track).
+  // (b) th, pills/badges and td[data-nowrap] whose text is clipped (scrollWidth > clientWidth).
+  // (c) td/th[data-nowrap] whose text wraps onto 2+ line boxes.
+  {
+    const squeezeRule = "layout/child-squeezed-below-declared";
+    const squeezeMsgs = new Map<string, number>();
+    const pushSqueeze = (msg: string): void => {
+      squeezeMsgs.set(msg, (squeezeMsgs.get(msg) ?? 0) + 1);
+    };
+    const tagSel = (el: Element): string => {
+      const tag = el.tagName.toLowerCase();
+      const cls =
+        typeof el.className === "string" && el.className.trim()
+          ? `.${el.className.trim().split(/\s+/).slice(0, 2).join(".")}`
+          : "";
+      return `<${tag}${cls}>`;
+    };
+    const textOf = (el: Element): string => {
+      const txt = (
+        el.getAttribute("aria-label") ||
+        (el instanceof HTMLInputElement ? el.placeholder || el.value : "") ||
+        (el instanceof HTMLElement ? el.innerText : (el.textContent ?? ""))
+      )
+        .replace(/\s+/g, " ")
+        .trim();
+      return txt ? `"${txt.slice(0, 28)}"` : el.tagName.toLowerCase();
+    };
+    const optedOut = (el: Element): boolean => Boolean(el.closest('[data-allow-squeeze="true"]'));
+
+    // (a) Collect declared widths from matching CSS rules (media/supports aware).
+    const widthRules: { selector: string; value: string }[] = [];
+    const collectWidthRules = (rules: CSSRuleList): void => {
+      for (const rule of Array.from(rules)) {
+        if (rule.type === CSSRule.STYLE_RULE) {
+          const styleRule = rule as CSSStyleRule;
+          const value = styleRule.style.getPropertyValue("width").trim();
+          if (value) widthRules.push({ selector: styleRule.selectorText, value });
+          if ("cssRules" in styleRule && styleRule.cssRules?.length) {
+            collectWidthRules(styleRule.cssRules);
+          }
+        } else if (rule.type === CSSRule.MEDIA_RULE) {
+          const mediaRule = rule as CSSMediaRule;
+          const cond = mediaRule.conditionText || mediaRule.media.mediaText;
+          if (!cond || window.matchMedia(cond).matches) collectWidthRules(mediaRule.cssRules);
+        } else if (rule.type === CSSRule.SUPPORTS_RULE) {
+          const supportsRule = rule as CSSSupportsRule;
+          if (!supportsRule.conditionText || CSS.supports(supportsRule.conditionText)) {
+            collectWidthRules(supportsRule.cssRules);
+          }
+        } else if ("cssRules" in rule && rule.cssRules) {
+          collectWidthRules(rule.cssRules as CSSRuleList);
+        }
+      }
+    };
+    for (const sheet of Array.from(document.styleSheets)) {
+      try {
+        if (sheet.cssRules) collectWidthRules(sheet.cssRules);
+      } catch {
+        // Cross-origin stylesheet cannot be read
+      }
+    }
+    // Only absolute lengths (px, rem, em, var(), calc() of those). Relative and
+    // intrinsic keywords depend on the container and are not a fixed declaration.
+    const nonFixedWidth =
+      /%|auto|content|stretch|fill|vw|vh|vi|vb|vmin|vmax|cq|inherit|initial|unset|revert/i;
+    const resolveWidthPx = (value: string, host: Element): number | null => {
+      if (nonFixedWidth.test(value)) return null;
+      const pxMatch = value.match(/^(-?\d*\.?\d+)px$/);
+      if (pxMatch) return Number(pxMatch[1]);
+      const probe = document.createElement("div");
+      probe.style.cssText =
+        "position:absolute;visibility:hidden;box-sizing:content-box;padding:0;border:0;height:0;";
+      probe.style.width = value;
+      if (!probe.style.width) return null;
+      (host.parentElement ?? document.body).appendChild(probe);
+      const px = probe.getBoundingClientRect().width;
+      probe.remove();
+      return Number.isFinite(px) && px > 0 ? px : null;
+    };
+    const declaredWidthPx = (el: Element): number | null => {
+      const values: string[] = [];
+      if (el instanceof HTMLElement && el.style.width) values.push(el.style.width);
+      for (const { selector, value } of widthRules) {
+        try {
+          if (el.matches(selector)) values.push(value);
+        } catch {
+          // Ignore selectors the engine cannot match (e.g. vendor pseudo-classes)
+        }
+      }
+      if (values.length === 0) return null;
+      let min = Number.POSITIVE_INFINITY;
+      for (const v of values) {
+        const px = resolveWidthPx(v, el);
+        // Any non-fixed width in the cascade makes the declaration ambiguous: skip.
+        if (px === null) return null;
+        min = Math.min(min, px);
+      }
+      return Number.isFinite(min) ? min : null;
+    };
+    const widthApplies = new Set([
+      "block",
+      "inline-block",
+      "flex",
+      "inline-flex",
+      "grid",
+      "inline-grid",
+      "flow-root",
+    ]);
+    const squeezeCandidates =
+      'button, [role="button"], a[href], input:not([type="hidden"]), select, svg';
+    for (const el of document.querySelectorAll(squeezeCandidates)) {
+      if (!visible(el) || optedOut(el)) continue;
+      if (el.tagName === "svg" || el.tagName === "SVG") {
+        // Icons only count when they are the direct glyph of a control.
+        if (!el.parentElement?.closest('button, [role="button"], a[href]')) continue;
+      }
+      const cs = getComputedStyle(el);
+      if (!widthApplies.has(cs.display) && el.tagName.toLowerCase() !== "svg") continue;
+      if (cs.position === "fixed" || cs.position === "absolute") continue;
+      const declared = declaredWidthPx(el);
+      if (declared === null || declared < 12) continue;
+      const maxW = cs.maxWidth.endsWith("px") ? Number.parseFloat(cs.maxWidth) : Infinity;
+      const minW = cs.minWidth.endsWith("px") ? Number.parseFloat(cs.minWidth) : 0;
+      const effective = Math.max(minW, Math.min(declared, maxW));
+      const r = el.getBoundingClientRect();
+      const borderBox = el instanceof HTMLElement ? el.offsetWidth || r.width : r.width;
+      const padBorder =
+        (Number.parseFloat(cs.paddingLeft) || 0) +
+        (Number.parseFloat(cs.paddingRight) || 0) +
+        (Number.parseFloat(cs.borderLeftWidth) || 0) +
+        (Number.parseFloat(cs.borderRightWidth) || 0);
+      const rendered =
+        cs.boxSizing === "border-box" || el.tagName.toLowerCase() === "svg"
+          ? borderBox
+          : borderBox - padBorder;
+      if (rendered >= effective * 0.9) continue;
+      const parent = el.parentElement;
+      const why = parent ? getComputedStyle(parent).display : "";
+      pushSqueeze(
+        `control ${textOf(el)} ${tagSel(el)} rendered ${Math.round(rendered)}px wide, below its declared ${Math.round(effective)}px width (${Math.round((rendered / effective) * 100)}%)${parent ? ` inside ${tagSel(parent)} (display: ${why})` : ""}`,
+      );
+    }
+
+    // (b) Horizontally clipped header / pill / nowrap-cell text.
+    const clipCandidates =
+      'th, [class*="pill"], [class*="badge"], [data-tone], td[data-nowrap], th[data-nowrap]';
+    for (const el of document.querySelectorAll(clipCandidates)) {
+      if (!(el instanceof HTMLElement) || !visible(el) || optedOut(el)) continue;
+      const cs = getComputedStyle(el);
+      if (cs.overflowX === "auto" || cs.overflowX === "scroll") continue;
+      if (el.clientWidth <= 0) continue;
+      const isCell = el.tagName === "TD" || el.tagName === "TH";
+      // Pill/badge matching is for leaf chips only, not wrappers like .pill-row.
+      if (!isCell && el.querySelector('[class*="pill"], [class*="badge"], [data-tone]')) continue;
+      if (!isCell && cs.display === "block" && el.clientWidth > 320) continue;
+      // Ellipsis with a full-text title is intentional truncation.
+      if (cs.textOverflow === "ellipsis" && el.title) continue;
+      if (!el.innerText.trim()) continue;
+      if (el.scrollWidth - el.clientWidth <= 1) continue;
+      // scrollWidth also counts end padding, so text that only spills into padding
+      // looks clipped. Measure the real content extent against the edge that hides it:
+      // content box for ellipsis, padding box for hidden/clip, border box for visible
+      // (text past the border box runs into the next column or sibling).
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const extent = range.getBoundingClientRect();
+      range.detach();
+      if (extent.width < 1) continue;
+      const box = el.getBoundingClientRect();
+      const padL = Number.parseFloat(cs.paddingLeft) || 0;
+      const padR = Number.parseFloat(cs.paddingRight) || 0;
+      const innerL = box.left + el.clientLeft;
+      const innerR = innerL + el.clientWidth;
+      const clipsAtContent = cs.textOverflow === "ellipsis" && cs.overflowX !== "visible";
+      const [limitL, limitR] =
+        cs.overflowX === "visible"
+          ? [box.left, box.right]
+          : clipsAtContent
+            ? [innerL + padL, innerR - padR]
+            : [innerL, innerR];
+      const overflow = Math.max(extent.right - limitR, limitL - extent.left);
+      // Visible spill a few px into the neighbour's padding hides nothing.
+      if (overflow <= (cs.overflowX === "visible" ? 4 : 1)) continue;
+      const kind = isCell ? el.tagName.toLowerCase() : "pill";
+      pushSqueeze(
+        `${kind} ${textOf(el)} ${tagSel(el)} text clipped by ${Math.round(overflow)}px: needs ${Math.round(extent.width + padL + padR)}px but has ${el.clientWidth}px`,
+      );
+    }
+
+    // (c) Single-line (data-nowrap) cells that wrap onto 2+ line boxes.
+    for (const el of document.querySelectorAll("td[data-nowrap], th[data-nowrap]")) {
+      if (!visible(el) || optedOut(el)) continue;
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const tops = new Set<number>();
+      for (const rect of Array.from(range.getClientRects())) {
+        if (rect.width < 1 || rect.height < 1) continue;
+        tops.add(Math.round(rect.top / 4));
+      }
+      range.detach();
+      if (tops.size < 2) continue;
+      pushSqueeze(
+        `${el.tagName.toLowerCase()} ${textOf(el)} ${tagSel(el)} marked data-nowrap wraps onto ${tops.size} lines`,
+      );
+    }
+
+    let squeezeCount = 0;
+    for (const [msg, count] of squeezeMsgs) {
+      if (squeezeCount >= 8) break;
+      squeezeCount += 1;
+      faults.push([squeezeRule, count > 1 ? `${msg} (${count} instances)` : msg]);
+    }
+  }
+
   // 4d-v. Hit target matches visual button/cell shape (all viewports, all profiles)
   {
     const parseRgba = (colorStr: string): [number, number, number, number] | null => {
