@@ -709,4 +709,480 @@ describe("design lint ui (real Chromium)", () => {
     expect(belowRes.code).toBe(0);
     expect(UiJsonOutputSchema.parse(JSON.parse(belowRes.stdout)).findings).toEqual([]);
   }, 25000);
+
+  test("layout/no-table-cell-control-wrap catches 2-digit row control wrapping, passes single-line and intentional flex-col cells", async () => {
+    const wrappedTableHtml = join(tmpDir, "table-cell-wrap-bad.html");
+    const singleLineTableHtml = join(tmpDir, "table-cell-wrap-good.html");
+    const verticalStackTableHtml = join(tmpDir, "table-cell-flexcol-good.html");
+
+    const buildRowHtml = (num: number): string => `<tr>
+      <td class="idx-cell">
+        <span class="idx-cluster">
+          <button type="button" class="grip" aria-label="Move row ${num}">::</button>
+          <span class="rownum">${num}</span>
+          <button type="button" class="ico" aria-label="Photos row ${num}">P</button>
+          <button type="button" class="ico" aria-label="Video row ${num}">V</button>
+          <button type="button" class="fill">Fill</button>
+        </span>
+      </td>
+      <td>Silver RAV4</td>
+      <td>08:10</td>
+    </tr>`;
+    const rowsMarkup = [1, 2, 9, 10, 12, 100].map(buildRowHtml).join("\n");
+
+    writeFileSync(
+      wrappedTableHtml,
+      `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, sans-serif; background: #fff; color: #161614; font-size: 13px; }
+  table { width: 640px; table-layout: fixed; border-collapse: collapse; }
+  col.c-idx { width: 92px; }
+  th, td { border: 1px solid #cbd5e1; padding: 4px; text-align: center; }
+  .idx-cluster { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px; }
+  .grip { width: 16px; height: 22px; padding: 0; border: 0; background: transparent; color: #4b5563; }
+  .ico { width: 22px; height: 22px; padding: 0; border: 0; background: transparent; color: #161614; }
+  .fill { height: 20px; padding: 0 5px; font-size: 10px; border: 1px solid #2f3c96; background: #e9edff; color: #2f3c96; }
+</style></head>
+<body>
+  <main>
+    <table>
+      <colgroup><col class="c-idx" /><col /><col /></colgroup>
+      <thead><tr><th>#</th><th>Vehicle</th><th>Arrive</th></tr></thead>
+      <tbody>${rowsMarkup}</tbody>
+    </table>
+  </main>
+</body>
+</html>`,
+      "utf8",
+    );
+
+    writeFileSync(
+      singleLineTableHtml,
+      `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, sans-serif; background: #fff; color: #161614; font-size: 13px; }
+  table { width: 640px; table-layout: fixed; border-collapse: collapse; }
+  col.c-idx { width: 112px; }
+  th, td { border: 1px solid #cbd5e1; padding: 4px 2px; text-align: center; }
+  .idx-cluster { display: inline-flex; flex-wrap: nowrap; white-space: nowrap; align-items: center; justify-content: center; gap: 2px; }
+  .rownum { font-size: 11px; font-variant-numeric: tabular-nums; }
+  .grip { width: 12px; height: 20px; padding: 0; border: 0; background: transparent; color: #4b5563; }
+  .ico { width: 18px; height: 20px; padding: 0; border: 0; background: transparent; color: #161614; }
+  .fill { height: 20px; padding: 0 4px; font-size: 10px; border: 1px solid #2f3c96; background: #e9edff; color: #2f3c96; }
+</style></head>
+<body>
+  <main>
+    <table>
+      <colgroup><col class="c-idx" /><col /><col /></colgroup>
+      <thead><tr><th>#</th><th>Vehicle</th><th>Arrive</th></tr></thead>
+      <tbody>${rowsMarkup}</tbody>
+    </table>
+  </main>
+</body>
+</html>`,
+      "utf8",
+    );
+
+    writeFileSync(
+      verticalStackTableHtml,
+      `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, sans-serif; background: #fff; color: #161614; font-size: 13px; }
+  table { width: 500px; border-collapse: collapse; }
+  th, td { border: 1px solid #cbd5e1; padding: 6px; }
+  .stack { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+  .stack button { height: 24px; padding: 0 8px; border: 1px solid #cbd5e1; background: #fff; color: #161614; }
+</style></head>
+<body>
+  <main>
+    <table>
+      <thead><tr><th>Item</th><th>Stacked Actions</th></tr></thead>
+      <tbody>
+        <tr><td>Store 101</td><td><div class="stack"><button type="button">Primary</button><button type="button">Secondary</button></div></td></tr>
+      </tbody>
+    </table>
+  </main>
+</body>
+</html>`,
+      "utf8",
+    );
+
+    const badRes = await runCli(
+      [
+        "lint",
+        "ui",
+        wrappedTableHtml,
+        "--profile",
+        "dev-utility",
+        "--viewports",
+        "desktop",
+        "--json",
+        "--strict-public",
+      ],
+      tmpDir,
+    );
+    expect(badRes.code).toBe(1);
+    const badParsed = UiJsonOutputSchema.parse(JSON.parse(badRes.stdout));
+    const wrapFinding = badParsed.findings.find(
+      (f) => f.rule === "layout/no-table-cell-control-wrap",
+    );
+    expect(wrapFinding).toBeDefined();
+    expect(wrapFinding?.message).toContain("table col #1");
+
+    const goodRes = await runCli(
+      [
+        "lint",
+        "ui",
+        singleLineTableHtml,
+        "--profile",
+        "dev-utility",
+        "--viewports",
+        "desktop",
+        "--json",
+        "--strict-public",
+      ],
+      tmpDir,
+    );
+    expect(goodRes.code).toBe(0);
+    expect(UiJsonOutputSchema.parse(JSON.parse(goodRes.stdout)).findings).toEqual([]);
+
+    const stackRes = await runCli(
+      [
+        "lint",
+        "ui",
+        verticalStackTableHtml,
+        "--profile",
+        "dev-utility",
+        "--viewports",
+        "desktop",
+        "--json",
+        "--strict-public",
+      ],
+      tmpDir,
+    );
+    expect(stackRes.code).toBe(0);
+    expect(UiJsonOutputSchema.parse(JSON.parse(stackRes.stdout)).findings).toEqual([]);
+  }, 25000);
+
+  test("layout/no-placeholder-clip catches clipped short time hints and passes compact unclipped hints", async () => {
+    const clippedHtml = join(tmpDir, "placeholder-clip-bad.html");
+    const cleanPhHtml = join(tmpDir, "placeholder-clip-good.html");
+
+    writeFileSync(
+      clippedHtml,
+      `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 16px; font-family: system-ui, sans-serif; background: #fff; color: #161614; font-size: 14px; }
+  input { width: 48px; height: 32px; padding: 0 4px; font-size: 12px; border: 1px solid #9ca3af; color: #161614; background: #fff; }
+</style></head>
+<body><main><input type="text" placeholder="Enter 09:44" aria-label="Leave bay time" /></main></body>
+</html>`,
+      "utf8",
+    );
+
+    writeFileSync(
+      cleanPhHtml,
+      `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 16px; font-family: system-ui, sans-serif; background: #fff; color: #161614; font-size: 14px; }
+  input { width: 64px; height: 32px; padding: 0 4px; font-size: 12px; border: 1px solid #9ca3af; color: #161614; background: #fff; }
+</style></head>
+<body><main><input type="text" placeholder="↵ 09:44" aria-label="Leave bay time" /></main></body>
+</html>`,
+      "utf8",
+    );
+
+    const badRes = await runCli(
+      [
+        "lint",
+        "ui",
+        clippedHtml,
+        "--profile",
+        "dev-utility",
+        "--viewports",
+        "desktop",
+        "--json",
+        "--strict-public",
+      ],
+      tmpDir,
+    );
+    expect(badRes.code).toBe(1);
+    const badRules = new Set(
+      UiJsonOutputSchema.parse(JSON.parse(badRes.stdout)).findings.map((f) => f.rule),
+    );
+    expect(badRules.has("layout/no-placeholder-clip")).toBe(true);
+
+    const goodRes = await runCli(
+      [
+        "lint",
+        "ui",
+        cleanPhHtml,
+        "--profile",
+        "dev-utility",
+        "--viewports",
+        "desktop",
+        "--json",
+        "--strict-public",
+      ],
+      tmpDir,
+    );
+    expect(goodRes.code).toBe(0);
+    expect(UiJsonOutputSchema.parse(JSON.parse(goodRes.stdout)).findings).toEqual([]);
+  }, 20000);
+
+  test("layout/table-action-alignment catches horizontal Delete jitter from variable-width Edit vs Unlock & Edit", async () => {
+    const jitterHtml = join(tmpDir, "table-action-jitter-bad.html");
+    const alignedHtml = join(tmpDir, "table-action-jitter-good.html");
+
+    const buildTable = (fixedPrimaryCss: string): string => `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 16px; font-family: system-ui, sans-serif; background: #fff; color: #161614; font-size: 13px; }
+  table { width: 720px; border-collapse: collapse; }
+  th, td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: left; }
+  .acts { display: flex; align-items: center; gap: 6px; }
+  .acts button { height: 28px; padding: 0 10px; border: 1px solid #9ca3af; background: #fff; color: #161614; font-size: 12px; }
+  .acts button.primary { ${fixedPrimaryCss} }
+</style></head>
+<body>
+  <main>
+    <table>
+      <thead><tr><th>Store</th><th>Status</th><th>Actions</th></tr></thead>
+      <tbody>
+        <tr><td>Store 101</td><td>Draft</td><td><div class="acts"><button type="button" class="primary">Edit</button><button type="button">Delete</button></div></td></tr>
+        <tr><td>Store 102</td><td>Sent</td><td><div class="acts"><button type="button" class="primary">Unlock &amp; Edit</button><button type="button">Delete</button></div></td></tr>
+        <tr><td>Store 103</td><td>Draft</td><td><div class="acts"><button type="button" class="primary">Edit</button><button type="button">Delete</button></div></td></tr>
+        <tr><td>Store 104</td><td>Sent</td><td><div class="acts"><button type="button" class="primary">Unlock &amp; Edit</button><button type="button">Delete</button></div></td></tr>
+      </tbody>
+    </table>
+  </main>
+</body>
+</html>`;
+
+    writeFileSync(jitterHtml, buildTable(""), "utf8");
+    writeFileSync(alignedHtml, buildTable("width: 116px;"), "utf8");
+
+    const badRes = await runCli(
+      [
+        "lint",
+        "ui",
+        jitterHtml,
+        "--profile",
+        "dev-utility",
+        "--viewports",
+        "desktop",
+        "--json",
+        "--strict-public",
+      ],
+      tmpDir,
+    );
+    expect(badRes.code).toBe(1);
+    const badParsed = UiJsonOutputSchema.parse(JSON.parse(badRes.stdout));
+    const jitterFinding = badParsed.findings.find(
+      (f) => f.rule === "layout/table-action-alignment",
+    );
+    expect(jitterFinding).toBeDefined();
+    expect(jitterFinding?.message).toContain('"Delete"');
+
+    const goodRes = await runCli(
+      [
+        "lint",
+        "ui",
+        alignedHtml,
+        "--profile",
+        "dev-utility",
+        "--viewports",
+        "desktop",
+        "--json",
+        "--strict-public",
+      ],
+      tmpDir,
+    );
+    expect(goodRes.code).toBe(0);
+    expect(UiJsonOutputSchema.parse(JSON.parse(goodRes.stdout)).findings).toEqual([]);
+  }, 20000);
+
+  test("layout/no-sibling-overlap catches in-flow CSS Grid non-interactive badge colliding with metadata siblings", async () => {
+    const collidingGridHtml = join(tmpDir, "grid-pill-overlap-bad.html");
+    const fixedGridHtml = join(tmpDir, "grid-pill-overlap-good.html");
+
+    writeFileSync(
+      collidingGridHtml,
+      `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 16px; font-family: system-ui, sans-serif; background: #fff; color: #161614; font-size: 13px; }
+  .meta-row { width: 900px; display: grid; grid-template-columns: 260px 260px 260px; align-items: center; gap: 12px; }
+  .pill { display: inline-block; width: 420px; padding: 4px 10px; border: 1px solid #d97706; background: #fef3c7; color: #161614; border-radius: 999px; white-space: nowrap; }
+</style></head>
+<body>
+  <main>
+    <div class="meta-row">
+      <div>Review: Mon, Oct 12 · Bay 1</div>
+      <span class="pill">Reopened · Please verify white sedan arrival time and bay exit</span>
+      <div>Started 10:15 AM · Saved</div>
+    </div>
+  </main>
+</body>
+</html>`,
+      "utf8",
+    );
+
+    writeFileSync(
+      fixedGridHtml,
+      `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 16px; font-family: system-ui, sans-serif; background: #fff; color: #161614; font-size: 13px; }
+  .meta-row { width: 900px; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 12px; }
+  .pill { display: block; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; padding: 4px 10px; border: 1px solid #d97706; background: #fef3c7; color: #161614; border-radius: 999px; white-space: nowrap; }
+</style></head>
+<body>
+  <main>
+    <div class="meta-row">
+      <div>Review: Mon, Oct 12 · Bay 1</div>
+      <span class="pill">Reopened · Please verify white sedan arrival time and bay exit</span>
+      <div>Started 10:15 AM · Saved</div>
+    </div>
+  </main>
+</body>
+</html>`,
+      "utf8",
+    );
+
+    const badRes = await runCli(
+      [
+        "lint",
+        "ui",
+        collidingGridHtml,
+        "--profile",
+        "dev-utility",
+        "--viewports",
+        "desktop",
+        "--json",
+        "--strict-public",
+      ],
+      tmpDir,
+    );
+    expect(badRes.code).toBe(1);
+    const badRules = new Set(
+      UiJsonOutputSchema.parse(JSON.parse(badRes.stdout)).findings.map((f) => f.rule),
+    );
+    expect(badRules.has("layout/no-sibling-overlap")).toBe(true);
+
+    const goodRes = await runCli(
+      [
+        "lint",
+        "ui",
+        fixedGridHtml,
+        "--profile",
+        "dev-utility",
+        "--viewports",
+        "desktop",
+        "--json",
+        "--strict-public",
+      ],
+      tmpDir,
+    );
+    expect(goodRes.code).toBe(0);
+    expect(UiJsonOutputSchema.parse(JSON.parse(goodRes.stdout)).findings).toEqual([]);
+  }, 20000);
+
+  test("--theme both catches dark-mode-only WCAG contrast regression while passing light-only and fixed dark mode", async () => {
+    const darkBrokenHtml = join(tmpDir, "dark-contrast-bad.html");
+    const darkFixedHtml = join(tmpDir, "dark-contrast-good.html");
+
+    const buildThemePage = (darkMetricColor: string): string => `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 16px; font-family: system-ui, sans-serif; background: #ffffff; color: #161614; font-size: 14px; }
+  .metric { color: #1f2430; font-weight: 600; }
+  html.dark body { background: #0b1524; color: #e2e8f0; }
+  html.dark .metric { color: ${darkMetricColor}; }
+</style></head>
+<body>
+  <main>
+    <h1>Camera Review Status</h1>
+    <p class="metric">Model score 100%*</p>
+  </main>
+</body>
+</html>`;
+
+    writeFileSync(darkBrokenHtml, buildThemePage("#1f2430"), "utf8");
+    writeFileSync(darkFixedHtml, buildThemePage("#e2e8f0"), "utf8");
+
+    const lightOnlyRes = await runCli(
+      [
+        "lint",
+        "ui",
+        darkBrokenHtml,
+        "--profile",
+        "dev-utility",
+        "--viewports",
+        "desktop",
+        "--theme",
+        "light",
+        "--json",
+        "--strict-public",
+      ],
+      tmpDir,
+    );
+    expect(lightOnlyRes.code).toBe(0);
+
+    const bothBadRes = await runCli(
+      [
+        "lint",
+        "ui",
+        darkBrokenHtml,
+        "--profile",
+        "dev-utility",
+        "--viewports",
+        "desktop",
+        "--theme",
+        "both",
+        "--json",
+        "--strict-public",
+      ],
+      tmpDir,
+    );
+    expect(bothBadRes.code).toBe(1);
+    const badParsed = UiJsonOutputSchema.parse(JSON.parse(bothBadRes.stdout));
+    const darkContrast = badParsed.findings.find(
+      (f) => f.rule === "wcag/text-contrast" && f.message.includes("dark"),
+    );
+    expect(darkContrast).toBeDefined();
+
+    const bothGoodRes = await runCli(
+      [
+        "lint",
+        "ui",
+        darkFixedHtml,
+        "--profile",
+        "dev-utility",
+        "--viewports",
+        "desktop",
+        "--theme",
+        "both",
+        "--json",
+        "--strict-public",
+      ],
+      tmpDir,
+    );
+    expect(bothGoodRes.code).toBe(0);
+    expect(UiJsonOutputSchema.parse(JSON.parse(bothGoodRes.stdout)).findings).toEqual([]);
+  }, 25000);
 });

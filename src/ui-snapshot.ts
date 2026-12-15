@@ -1,7 +1,7 @@
-import { launchChromium } from "./browser.ts";
 import type { BudgetFlag, ResolvedBudget } from "./profiles.ts";
-import { type DomSnapshot, DomSnapshotSchema, type Finding } from "./schemas.ts";
-import { collectViewportFindings, RAW_UUID_SOURCE, RawBrowserEvalSchema } from "./ui-rules.ts";
+import { RAW_UUID_SOURCE } from "./ui-rules.ts";
+
+export { runDomLint, runDomLintViewports } from "./ui-dom-runner.ts";
 
 export interface ViewportSpec {
   readonly label: string;
@@ -606,6 +606,218 @@ export function evaluateDomInPage(cfg: BrowserEvalConfig): unknown {
     }
   }
 
+  // 4b3-ii. Table cell inline control wrapping (catches multi-digit row numbers / pills wrapping row controls onto 2+ lines)
+  if (!isMobile) {
+    const scopeRoot = document.querySelector("main") ?? document.body;
+    const isRowFlex = (el: Element): boolean => {
+      const cs = getComputedStyle(el);
+      return (
+        (cs.display === "flex" || cs.display === "inline-flex") &&
+        (cs.flexDirection === "row" || cs.flexDirection === "row-reverse")
+      );
+    };
+    const isDirectFlowControlInWrapper = (ctrl: Element, wrapper: Element): boolean => {
+      let cur: Element | null = ctrl.parentElement;
+      while (cur && cur !== wrapper) {
+        const cs = getComputedStyle(cur);
+        if (
+          cs.display === "block" ||
+          cs.display === "grid" ||
+          cs.display === "table" ||
+          cs.display === "list-item" ||
+          ((cs.display === "flex" || cs.display === "inline-flex") &&
+            cs.flexDirection.startsWith("column"))
+        ) {
+          return false;
+        }
+        cur = cur.parentElement;
+      }
+      return cur === wrapper;
+    };
+
+    for (const tbl of scopeRoot.querySelectorAll("table")) {
+      if (!visible(tbl) || tbl.closest('[data-allow-cell-wrap="true"]')) continue;
+      const rows = [...tbl.querySelectorAll("tbody tr")].filter(visible).slice(0, 120);
+      if (rows.length === 0) continue;
+
+      const colStats = new Map<
+        number,
+        {
+          wrappedCount: number;
+          firstWrappedRow: number;
+          firstWrappedH: number;
+          firstWrappedDetail: string;
+          singleLineHeights: number[];
+        }
+      >();
+
+      for (let rIdx = 0; rIdx < rows.length; rIdx += 1) {
+        const row = rows[rIdx];
+        if (!row) continue;
+        const rowH = Math.round(row.getBoundingClientRect().height);
+        const cells = [...row.children].filter((c) => c.tagName === "TD" && visible(c));
+        for (let cIdx = 0; cIdx < cells.length; cIdx += 1) {
+          const td = cells[cIdx];
+          if (!td || td.closest('[data-allow-cell-wrap="true"]')) continue;
+          const allRowWrappers = [td, ...td.querySelectorAll("span, div")].filter(
+            (w) => visible(w) && isRowFlex(w) && !w.hasAttribute("data-allow-cell-wrap"),
+          );
+          const candidateWrappers = allRowWrappers
+            .map((w) => {
+              const ctrls = [
+                ...w.querySelectorAll('button, a[role="button"], select, [role="combobox"]'),
+              ]
+                .filter((ctrl) => {
+                  if (!visible(ctrl) || !isDirectFlowControlInWrapper(ctrl, w)) return false;
+                  const cr = ctrl.getBoundingClientRect();
+                  return cr.width > 0 && cr.width <= 160 && cr.height > 0 && cr.height <= 36;
+                })
+                .map((ctrl) => ({ ctrl, rect: ctrl.getBoundingClientRect() }));
+              return { w, ctrls };
+            })
+            .filter((entry) => entry.ctrls.length >= 2);
+          if (candidateWrappers.length === 0) continue;
+          // Evaluate innermost horizontal control wrappers only
+          const leafWrappers = candidateWrappers.filter(
+            (cand) =>
+              !candidateWrappers.some((other) => other.w !== cand.w && cand.w.contains(other.w)),
+          );
+          let cellWrapped = false;
+          let detail = "";
+          for (const { ctrls } of leafWrappers) {
+            for (let i = 0; i < ctrls.length && !cellWrapped; i += 1) {
+              const a = ctrls[i];
+              if (!a) continue;
+              for (let j = i + 1; j < ctrls.length; j += 1) {
+                const b = ctrls[j];
+                if (!b) continue;
+                if (b.rect.top >= a.rect.bottom - 2 || a.rect.top >= b.rect.bottom - 2) {
+                  cellWrapped = true;
+                  const topCtrl = a.rect.top <= b.rect.top ? a.ctrl : b.ctrl;
+                  const botCtrl = a.rect.top <= b.rect.top ? b.ctrl : a.ctrl;
+                  const topLbl =
+                    (topCtrl.getAttribute("aria-label") || topCtrl.textContent || "")
+                      .replace(/\s+/g, " ")
+                      .trim()
+                      .slice(0, 24) || topCtrl.tagName.toLowerCase();
+                  const botLbl =
+                    (botCtrl.getAttribute("aria-label") || botCtrl.textContent || "")
+                      .replace(/\s+/g, " ")
+                      .trim()
+                      .slice(0, 24) || botCtrl.tagName.toLowerCase();
+                  detail = `"${botLbl}" wrapped below "${topLbl}"`;
+                  break;
+                }
+              }
+            }
+          }
+          const stat = colStats.get(cIdx) ?? {
+            wrappedCount: 0,
+            firstWrappedRow: -1,
+            firstWrappedH: 0,
+            firstWrappedDetail: "",
+            singleLineHeights: [],
+          };
+          if (cellWrapped) {
+            stat.wrappedCount += 1;
+            if (stat.firstWrappedRow < 0) {
+              stat.firstWrappedRow = rIdx + 1;
+              stat.firstWrappedH = rowH;
+              stat.firstWrappedDetail = detail;
+            }
+          } else {
+            stat.singleLineHeights.push(rowH);
+          }
+          colStats.set(cIdx, stat);
+        }
+      }
+
+      for (const [cIdx, stat] of colStats) {
+        if (stat.wrappedCount === 0) continue;
+        const heightNote =
+          stat.singleLineHeights.length > 0
+            ? `, height ${stat.firstWrappedH}px vs ${Math.min(...stat.singleLineHeights)}px on single-line rows`
+            : "";
+        faults.push([
+          "layout/no-table-cell-control-wrap",
+          `table col #${cIdx + 1} wrapped inline controls onto 2+ lines in ${stat.wrappedCount} row(s) (e.g. row ${stat.firstWrappedRow}: ${stat.firstWrappedDetail}${heightNote})`,
+        ]);
+      }
+    }
+
+    // 4b3-iii. Table trailing action button vertical alignment (catch variable-width sibling buttons shifting repeated actions like Delete)
+    for (const tbl of scopeRoot.querySelectorAll("table")) {
+      if (!visible(tbl) || tbl.closest('[data-allow-action-jitter="true"]')) continue;
+      const bodyRows = [...tbl.querySelectorAll("tbody tr")].filter(visible).slice(0, 80);
+      if (bodyRows.length < 3) continue;
+      const colCounts = new Map<number, number>();
+      for (const row of bodyRows) {
+        const count = [...row.children].filter((c) => c.tagName === "TD" && visible(c)).length;
+        if (count >= 2) colCounts.set(count, (colCounts.get(count) ?? 0) + 1);
+      }
+      let modalCols = 0;
+      let modalFreq = 0;
+      for (const [cnt, freq] of colCounts) {
+        if (freq > modalFreq) {
+          modalCols = cnt;
+          modalFreq = freq;
+        }
+      }
+      if (modalCols < 2 || modalFreq < 3) continue;
+
+      const labelCoords = new Map<string, { lefts: number[]; rights: number[] }>();
+      for (const row of bodyRows) {
+        const tds = [...row.children].filter((c) => c.tagName === "TD" && visible(c));
+        if (tds.length !== modalCols) continue;
+        const lastTd = tds[tds.length - 1];
+        if (!lastTd) continue;
+        const btns = [...lastTd.querySelectorAll("button, a")]
+          .filter(visible)
+          .map((el) => ({ el, r: el.getBoundingClientRect() }))
+          .filter((item) => item.r.height > 0 && item.r.height <= 44);
+        if (btns.length === 0) continue;
+        // Skip wrapped multi-line cells (caught by no-table-cell-control-wrap)
+        const minTop = Math.min(...btns.map((b) => b.r.top));
+        const maxBottom = Math.max(...btns.map((b) => b.r.bottom));
+        if (maxBottom - minTop > 48) continue;
+
+        const seenInRow = new Set<string>();
+        for (const { el, r } of btns) {
+          const lbl = (
+            (el instanceof HTMLElement ? el.innerText : (el.textContent ?? "")) ||
+            el.getAttribute("aria-label") ||
+            el.getAttribute("title") ||
+            ""
+          )
+            .replace(/\s+/g, " ")
+            .trim();
+          if (!lbl || lbl.length > 28 || seenInRow.has(lbl)) continue;
+          seenInRow.add(lbl);
+          const entry = labelCoords.get(lbl) ?? { lefts: [], rights: [] };
+          entry.lefts.push(r.left);
+          entry.rights.push(r.right);
+          labelCoords.set(lbl, entry);
+        }
+      }
+
+      for (const [lbl, coords] of labelCoords) {
+        if (coords.lefts.length < 3) continue;
+        const minL = Math.min(...coords.lefts);
+        const maxL = Math.max(...coords.lefts);
+        const minR = Math.min(...coords.rights);
+        const maxR = Math.max(...coords.rights);
+        const leftSpread = maxL - minL;
+        const rightSpread = maxR - minR;
+        if (leftSpread > 8 && rightSpread > 8) {
+          faults.push([
+            "layout/table-action-alignment",
+            `table action "${lbl}" shifts horizontally by ${Math.round(leftSpread)}px across ${coords.lefts.length} rows (x=${Math.round(minL)}..${Math.round(maxL)}px); reserve uniform width for variable-width sibling buttons`,
+          ]);
+        }
+      }
+    }
+  }
+
   // 4b4. Mobile above-the-fold chrome budget (keep mobile headers/subheaders/controls compact so work starts near top)
   if (flagSet.has("mobile-above-the-fold") && isMobile && window.innerHeight >= 600) {
     const scopeRoot = document.querySelector("main") ?? document.body;
@@ -925,6 +1137,71 @@ export function evaluateDomInPage(cfg: BrowserEvalConfig): unknown {
     }
   }
 
+  // 4d-iib. In-flow sibling overlap inside horizontal flex & multi-column CSS Grid containers
+  // Catches non-interactive badges/pills/headings colliding with adjacent metadata tracks (e.g. grid minmax(0,auto) overflow)
+  for (const container of document.querySelectorAll("header, section, div, aside, nav")) {
+    if (!visible(container)) continue;
+    if (container.closest('svg, [data-allow-overlap="true"]')) continue;
+    const cCs = getComputedStyle(container);
+    const isGrid =
+      (cCs.display === "grid" || cCs.display === "inline-grid") &&
+      cCs.gridTemplateColumns.trim().split(/\s+/).filter(Boolean).length >= 2;
+    const isHorizFlex =
+      (cCs.display === "flex" || cCs.display === "inline-flex") &&
+      (cCs.flexDirection === "row" || cCs.flexDirection === "row-reverse");
+    if (!isGrid && !isHorizFlex) continue;
+
+    const kids = [...container.children]
+      .filter((child) => {
+        if (!visible(child)) return false;
+        if (child.getAttribute("aria-hidden") === "true") return false;
+        const cs = getComputedStyle(child);
+        if (cs.position === "absolute" || cs.position === "fixed" || cs.position === "sticky") {
+          return false;
+        }
+        if (cs.pointerEvents === "none" || cs.transform !== "none") return false;
+        const ml = Number.parseFloat(cs.marginLeft) || 0;
+        const mr = Number.parseFloat(cs.marginRight) || 0;
+        const mt = Number.parseFloat(cs.marginTop) || 0;
+        const mb = Number.parseFloat(cs.marginBottom) || 0;
+        if (ml < -1 || mr < -1 || mt < -1 || mb < -1) return false;
+        const r = child.getBoundingClientRect();
+        if (r.width < 10 || r.height < 10) return false;
+        const hasText = (child.textContent ?? "").trim().length > 0;
+        const hasCtrl = Boolean(child.querySelector("button, a, input, select, svg"));
+        return hasText || hasCtrl;
+      })
+      .map((el) => ({ el, rect: el.getBoundingClientRect() }));
+    if (kids.length < 2 || kids.length > 12) continue;
+
+    for (let i = 0; i < kids.length; i += 1) {
+      const a = kids[i];
+      if (!a) continue;
+      for (let j = i + 1; j < kids.length; j += 1) {
+        const b = kids[j];
+        if (!b) continue;
+        if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
+        const ox = Math.min(a.rect.right, b.rect.right) - Math.max(a.rect.left, b.rect.left);
+        const oy = Math.min(a.rect.bottom, b.rect.bottom) - Math.max(a.rect.top, b.rect.top);
+        if (ox < 6 || oy < 6) continue;
+        const overlapArea = ox * oy;
+        const minArea = Math.min(a.rect.width * a.rect.height, b.rect.width * b.rect.height);
+        if (minArea <= 0 || overlapArea / minArea < 0.1) continue;
+
+        const idA = getElemId(a.el);
+        const idB = getElemId(b.el);
+        const pairKey = idA < idB ? `${idA}:${idB}` : `${idB}:${idA}`;
+        if (seenOverlapPairs.has(pairKey)) continue;
+        seenOverlapPairs.add(pairKey);
+        const containerTag = container.tagName.toLowerCase();
+        faults.push([
+          "layout/no-sibling-overlap",
+          `${labelFor(a.el)} overlaps ${labelFor(b.el)} by ${Math.round(ox)}x${Math.round(oy)}px inside <${containerTag}>`,
+        ]);
+      }
+    }
+  }
+
   // 4d-iii. Clipped interactive controls & chips inside non-scrollable overflow-x: hidden/clip containers
   const clippedControlSelector =
     'button, a, select, input, [role="tab"], span[class*="chip"], span[class*="pill"], span[class*="badge"], span[class*="tag"]';
@@ -975,6 +1252,64 @@ export function evaluateDomInPage(cfg: BrowserEvalConfig): unknown {
         }
       }
       anc = anc.parentElement;
+    }
+  }
+
+  // 4d-iv. Input placeholder clipping (catches narrow inputs clipping format/time hints like "Enter 09:44")
+  {
+    const measureCanvas = document.createElement("canvas");
+    const measureCtx = measureCanvas.getContext("2d");
+    if (measureCtx) {
+      const textInputTypes = new Set([
+        "",
+        "text",
+        "search",
+        "email",
+        "url",
+        "tel",
+        "number",
+        "password",
+      ]);
+      const seenPlaceholderClips = new Set<string>();
+      for (const node of document.querySelectorAll("input[placeholder]")) {
+        if (!(node instanceof HTMLInputElement) || !visible(node)) continue;
+        if (node.closest('[data-allow-placeholder-clip="true"]')) continue;
+        const inputType = (node.getAttribute("type") ?? "").toLowerCase();
+        if (!textInputTypes.has(inputType)) continue;
+        if (node.value !== "") continue;
+        const ph = (node.getAttribute("placeholder") ?? "").trim();
+        if (!ph) continue;
+        const rect = node.getBoundingClientRect();
+        if (rect.width < 20 || rect.height < 16) continue;
+        const cs = getComputedStyle(node);
+        const pcs = getComputedStyle(node, "::placeholder");
+        const fontStyle = pcs.fontStyle || cs.fontStyle || "normal";
+        const fontWeight = pcs.fontWeight || cs.fontWeight || "400";
+        const fontSize = pcs.fontSize || cs.fontSize || "14px";
+        const fontFamily = pcs.fontFamily || cs.fontFamily || "sans-serif";
+        measureCtx.font = `${fontStyle} ${fontWeight} ${fontSize} ${fontFamily}`;
+        const letterSpacing = Number.parseFloat(pcs.letterSpacing || cs.letterSpacing) || 0;
+        const textWidth =
+          measureCtx.measureText(ph).width + Math.max(0, ph.length - 1) * letterSpacing;
+        const padL = Number.parseFloat(cs.paddingLeft) || 0;
+        const padR = Number.parseFloat(cs.paddingRight) || 0;
+        const innerW = node.clientWidth - padL - padR;
+        if (innerW <= 0) continue;
+        if (textWidth > innerW + 3.5) {
+          const isLongEllipsized =
+            ph.length > 24 &&
+            node.clientWidth > 140 &&
+            (isMobile || cs.textOverflow === "ellipsis");
+          if (isLongEllipsized) continue;
+          const clipKey = `${ph}|${Math.round(innerW)}`;
+          if (seenPlaceholderClips.has(clipKey) || seenPlaceholderClips.size >= 5) continue;
+          seenPlaceholderClips.add(clipKey);
+          faults.push([
+            "layout/no-placeholder-clip",
+            `input placeholder "${ph.slice(0, 32)}" needs ~${Math.round(textWidth)}px inside ${Math.round(innerW)}px inner width`,
+          ]);
+        }
+      }
     }
   }
 
@@ -1309,143 +1644,4 @@ export function evaluateDomInPage(cfg: BrowserEvalConfig): unknown {
     images,
     videos,
   };
-}
-
-export async function runDomLintViewports(options: {
-  readonly url: string;
-  readonly fileLabel: string;
-  readonly profileId: string;
-  readonly budget: ResolvedBudget;
-  readonly viewports: readonly ViewportSpec[];
-  readonly storageState?: string;
-}): Promise<{ readonly snapshot: DomSnapshot; readonly findings: readonly Finding[] }> {
-  const { url, fileLabel, profileId, budget, viewports, storageState } = options;
-  const browser = await launchChromium();
-  let primarySnapshot: DomSnapshot | null = null;
-  const allFindings: Finding[] = [];
-  const seenKeys = new Set<string>();
-
-  try {
-    for (const vp of viewports) {
-      const consoleErrors: string[] = [];
-      const networkErrors: string[] = [];
-      const ctx = await browser.newContext({
-        viewport: { width: vp.width, height: vp.height },
-        deviceScaleFactor: 2,
-        ...(storageState ? { storageState } : {}),
-      });
-      const page = await ctx.newPage();
-
-      page.on("console", (msg) => {
-        if (msg.type() === "error") {
-          consoleErrors.push(msg.text().slice(0, 180));
-        }
-      });
-      page.on("pageerror", (err) => {
-        consoleErrors.push(String(err).slice(0, 180));
-      });
-      page.on("requestfailed", (req) => {
-        const errText = req.failure()?.errorText ?? "";
-        if (!errText.includes("ERR_ABORTED")) {
-          networkErrors.push(`${req.url()} ${errText}`.trim());
-        }
-      });
-      page.on("response", (res) => {
-        if (res.status() >= 400) {
-          networkErrors.push(`${res.status()} ${res.url()}`);
-        }
-      });
-
-      let navResponse: Awaited<ReturnType<typeof page.goto>> = null;
-      try {
-        navResponse = await page.goto(url, { waitUntil: "networkidle", timeout: 15000 });
-      } catch {
-        navResponse = await page.goto(url, { waitUntil: "load", timeout: 25000 });
-        await page.waitForTimeout(800);
-      }
-      await page.waitForTimeout(200);
-      const navStatus = navResponse?.status() ?? null;
-
-      const evalCfg = buildBrowserEvalConfig(budget, vp);
-      const rawEval: unknown = await page.evaluate(evaluateDomInPage, evalCfg);
-      const pageHtml = await page.content();
-      const parsedEval = RawBrowserEvalSchema.parse(rawEval);
-      const snapshot = DomSnapshotSchema.parse({
-        url,
-        profile: profileId,
-        html: pageHtml,
-        viewport: { width: vp.width, height: vp.height },
-        metrics: parsedEval.metrics,
-        headers: parsedEval.headers,
-        images: parsedEval.images,
-        videos: parsedEval.videos,
-        consoleErrors,
-        networkErrors,
-      });
-      if (!primarySnapshot) {
-        primarySnapshot = snapshot;
-      }
-
-      const viewportTag = viewports.length > 1 ? `[${vp.label} ${vp.width}x${vp.height}] ` : "";
-      const { hasHttpError } = collectViewportFindings({
-        url,
-        fileLabel,
-        viewportTag,
-        navStatus,
-        consoleErrors,
-        networkErrors,
-        parsedEval,
-        seenKeys,
-        allFindings,
-      });
-
-      await ctx.close();
-      if (hasHttpError) {
-        break;
-      }
-    }
-
-    if (!primarySnapshot) {
-      throw new Error("No viewports were evaluated");
-    }
-    return { snapshot: primarySnapshot, findings: allFindings };
-  } finally {
-    await browser.close();
-  }
-}
-
-export async function runDomLint(options: {
-  readonly url: string;
-  readonly fileLabel: string;
-  readonly profileId: string;
-  readonly budget: ResolvedBudget;
-  readonly viewportWidth: number;
-  readonly viewportHeight: number;
-  readonly storageState?: string;
-}): Promise<{ readonly snapshot: DomSnapshot; readonly findings: readonly Finding[] }> {
-  return runDomLintViewports({
-    url: options.url,
-    fileLabel: options.fileLabel,
-    profileId: options.profileId,
-    budget: options.budget,
-    storageState: options.storageState,
-    viewports: [
-      {
-        label:
-          options.viewportWidth <= 480
-            ? "mobile"
-            : options.viewportHeight <= 450 && options.viewportWidth <= 900
-              ? "mobile-landscape"
-              : options.viewportWidth <= 900
-                ? "tablet"
-                : options.viewportWidth <= 1120
-                  ? "tablet-landscape"
-                  : options.viewportWidth <= 1360
-                    ? "laptop"
-                    : "desktop",
-        width: options.viewportWidth,
-        height: options.viewportHeight,
-      },
-    ],
-  });
 }

@@ -10,6 +10,8 @@ import {
 } from "./contrast.ts";
 import type { Finding } from "./schemas.ts";
 
+export type ThemeMode = "light" | "dark";
+
 export const RAW_UUID_SOURCE = "\\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\b";
 
 export const VIEWPORT_SCOPED_RULES = new Set([
@@ -18,6 +20,9 @@ export const VIEWPORT_SCOPED_RULES = new Set([
   "layout/no-toolbar-wrap",
   "layout/no-filter-pileup",
   "layout/no-desktop-table-overflow",
+  "layout/no-table-cell-control-wrap",
+  "layout/table-action-alignment",
+  "layout/no-placeholder-clip",
   "layout/no-sibling-overlap",
   "layout/no-clipped-controls",
   "layout/sibling-button-ratio",
@@ -38,6 +43,12 @@ const RULE_FIX_HINTS: Readonly<Record<string, string>> = {
     "Collapse stacked filter pills, dropdowns, and search controls onto a single compact row using a Filters button (with active-count badge) opening a popover/sheet, or a single-row horizontal scroll strip",
   "layout/no-desktop-table-overflow":
     "Fit table columns within the viewport on desktop/laptop (>=1200px) and keep key metrics visible on tablet by compacting verbose status pills and folding secondary metadata onto sub-lines instead of forcing wide min-width horizontal scroll",
+  "layout/no-table-cell-control-wrap":
+    "Keep inline table-cell control clusters on one line (flex-nowrap, tabular-nums, compact icon buttons, or sufficient column width) so multi-digit row numbers or badges do not wrap controls and double row height",
+  "layout/table-action-alignment":
+    "Assign a fixed width or reserved slot to variable-width sibling action buttons (e.g. Edit vs Unlock & Edit) so repeated actions like Delete align vertically down the column",
+  "layout/no-placeholder-clip":
+    "Shorten the input placeholder (e.g. use a compact glyph like '↵ 09:44') or widen the input so format hints do not clip inside narrow controls",
   "mobile/above-the-fold-chrome":
     "Keep mobile page titles single-line (<=20px), hide verbose desktop subtitles below 640px, tighten top control chrome, and collapse stacked filters into a Filters button so primary content starts above the fold (y <= 340px)",
   "layout/no-left-sidebar":
@@ -216,10 +227,10 @@ export function runStaticDirChecks(dirPath: string): Finding[] {
 export function evaluateContrastSamples(
   samples: readonly RawContrastSample[],
   fileLabel: string,
+  canvasBg: RgbaColor = { r: 255, g: 255, b: 255, a: 1 },
 ): Finding[] {
   const findings: Finding[] = [];
   const seen = new Set<string>();
-  const white: RgbaColor = { r: 255, g: 255, b: 255, a: 1 };
 
   for (const s of samples) {
     if (s.overBgImage && s.bgStack.length === 0) continue;
@@ -227,8 +238,8 @@ export function evaluateContrastSamples(
     if (!fg || fg.a < 0.05) continue;
 
     // bgStack is ordered from innermost ancestor to outermost (body/html).
-    // Composite from outermost over white down to innermost.
-    let bg: RgbaColor = white;
+    // Composite from outermost over canvasBg down to innermost.
+    let bg: RgbaColor = canvasBg;
     for (let i = s.bgStack.length - 1; i >= 0; i -= 1) {
       const layerRaw = s.bgStack[i];
       if (!layerRaw) continue;
@@ -266,6 +277,7 @@ export function collectViewportFindings(options: {
   readonly consoleErrors: readonly string[];
   readonly networkErrors: readonly string[];
   readonly parsedEval: RawBrowserEval;
+  readonly theme?: ThemeMode;
   readonly seenKeys: Set<string>;
   readonly allFindings: Finding[];
 }): { readonly hasHttpError: boolean } {
@@ -277,12 +289,15 @@ export function collectViewportFindings(options: {
     consoleErrors,
     networkErrors,
     parsedEval,
+    theme = "light",
     seenKeys,
     allFindings,
   } = options;
 
+  const isDark = theme === "dark";
   const pushFinding = (f: Finding): void => {
-    const prefix = VIEWPORT_SCOPED_RULES.has(f.rule) ? viewportTag : "";
+    const useTag = VIEWPORT_SCOPED_RULES.has(f.rule) || (isDark && f.rule === "wcag/text-contrast");
+    const prefix = useTag ? viewportTag : "";
     const msg = `${prefix}${f.message}`;
     const key = `${f.rule}|${msg}`;
     if (seenKeys.has(key)) return;
@@ -337,7 +352,10 @@ export function collectViewportFindings(options: {
     });
   }
 
-  for (const cf of evaluateContrastSamples(parsedEval.contrastSamples, fileLabel)) {
+  const canvasBg: RgbaColor = isDark
+    ? { r: 11, g: 21, b: 36, a: 1 }
+    : { r: 255, g: 255, b: 255, a: 1 };
+  for (const cf of evaluateContrastSamples(parsedEval.contrastSamples, fileLabel, canvasBg)) {
     pushFinding(cf);
   }
 

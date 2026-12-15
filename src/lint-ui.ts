@@ -5,7 +5,7 @@ import { selectProfile } from "./context.ts";
 import { resolveDesignContext, resolveRouteOverrides, runLintPlugins } from "./plugins.ts";
 import { type ResolvedBudget, resolveBudget, VIEWPORT_DIMENSIONS } from "./profiles.ts";
 import type { DomSnapshot, Finding, PluginOutcome, ViewportPreset } from "./schemas.ts";
-import { runStaticDirChecks } from "./ui-rules.ts";
+import { runStaticDirChecks, type ThemeMode } from "./ui-rules.ts";
 import { runDomLint, runDomLintViewports, type ViewportSpec } from "./ui-snapshot.ts";
 
 export { runDomLint, runDomLintViewports, type ViewportSpec };
@@ -34,6 +34,7 @@ export interface UiLintResult {
   readonly target: string;
   readonly profile: string;
   readonly viewports: readonly string[];
+  readonly themes: readonly ThemeMode[];
   readonly strict_public: boolean;
   readonly snapshot: DomSnapshot | null;
   readonly findings: readonly Finding[];
@@ -101,10 +102,13 @@ export async function lintUi(options: {
   readonly profile?: string;
   readonly storageState?: string;
   readonly viewports?: readonly ViewportPreset[];
+  readonly themes?: readonly ThemeMode[];
   readonly viewportWidth?: number;
   readonly viewportHeight?: number;
   readonly strictPublic: boolean;
 }): Promise<UiLintResult> {
+  const resolvedThemes: readonly ThemeMode[] =
+    options.themes && options.themes.length > 0 ? options.themes : ["light"];
   const classified = classifyTarget(options.target, options.cwd);
   const ctx = resolveDesignContext({
     repoRoot: classified.repoRoot,
@@ -140,6 +144,7 @@ export async function lintUi(options: {
         profileId: selected.profile.id,
         budget,
         viewports: resolvedViewports,
+        themes: resolvedThemes,
         storageState: options.storageState ? resolve(options.cwd, options.storageState) : undefined,
       });
       snapshot = dom.snapshot;
@@ -154,6 +159,7 @@ export async function lintUi(options: {
         profileId: selected.profile.id,
         budget,
         viewports: resolvedViewports,
+        themes: resolvedThemes,
       });
       snapshot = dom.snapshot;
       findings.push(...dom.findings);
@@ -170,6 +176,7 @@ export async function lintUi(options: {
           profileId: selected.profile.id,
           budget,
           viewports: resolvedViewports,
+          themes: resolvedThemes,
         });
         snapshot = dom.snapshot;
         findings.push(...dom.findings);
@@ -200,6 +207,7 @@ export async function lintUi(options: {
     target: options.target,
     profile: selected.profile.id,
     viewports: resolvedViewports.map((v) => `${v.label}:${v.width}x${v.height}`),
+    themes: resolvedThemes,
     strict_public: ctx.strictPublic,
     snapshot,
     findings: filteredFindings,
