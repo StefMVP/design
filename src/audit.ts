@@ -522,6 +522,21 @@ export function generateSuggestedRules(
     });
   }
 
+  const controlIconWrap = rollup.findings_by_rule["layout/no-control-icon-wrap"];
+  if (controlIconWrap && controlIconWrap.count >= 1) {
+    suggestions.push({
+      id: "layout/no-control-icon-wrap",
+      severity: "error",
+      title: "Keep control icons on the same row and dropdown chevrons at the far right",
+      reason: `Stacked control icons or misaligned dropdown chevrons were detected ${controlIconWrap.count} time(s) across ${controlIconWrap.routes.length} route(s).`,
+      evidence: controlIconWrap.routes.map(
+        (r) => `route:${r} (${controlIconWrap.viewports.join(",")})`,
+      ),
+      fix_hint:
+        "Add display: inline-flex; align-items: center on interactive controls with icons, and give dropdown trigger labels flex: 1 so trailing chevrons sit at the far right.",
+    });
+  }
+
   const contrast = rollup.findings_by_rule["wcag/text-contrast"];
   if (contrast && contrast.count >= 2) {
     suggestions.push({

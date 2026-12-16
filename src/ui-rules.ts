@@ -28,6 +28,7 @@ export const VIEWPORT_SCOPED_RULES = new Set([
   "layout/hit-target-matches-visual",
   "layout/child-squeezed-below-declared",
   "layout/no-curved-tab-underline",
+  "layout/no-control-icon-wrap",
   "layout/sibling-button-ratio",
   "layout/logo-min-ink-height",
   "layout/no-left-sidebar",
@@ -48,6 +49,8 @@ const RULE_FIX_HINTS: Readonly<Record<string, string>> = {
     "Give the control or text its declared width: size the parent grid/flex track to fit (or use auto/minmax(max-content, ...)), add flex-shrink: 0 / shrink-0 to fixed-size icon buttons, and let headers, pills, and data-nowrap cells fit their text",
   "layout/no-curved-tab-underline":
     'Set border-radius: 0 on flat bottom-underlined [role="tab"] elements so inherited button rounding does not curve the active underline upward',
+  "layout/no-control-icon-wrap":
+    "Give controls containing text and an inline <svg> icon display: inline-flex; align-items: center (and flex: 1 on the label or justify-content: space-between on bordered dropdown triggers) so the icon stays vertically centered on the same row and trailing chevrons align to the far right",
   "layout/no-filter-pileup":
     "Collapse stacked filter pills, dropdowns, and search controls onto a single compact row using a Filters button (with active-count badge) opening a popover/sheet, or a single-row horizontal scroll strip",
   "layout/no-desktop-table-overflow":

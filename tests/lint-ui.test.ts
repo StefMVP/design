@@ -1684,4 +1684,124 @@ describe("design lint ui (real Chromium)", () => {
     const goodParsed = UiJsonOutputSchema.parse(JSON.parse(goodRes.stdout));
     expect(goodParsed.findings).toEqual([]);
   }, 25000);
+
+  test("layout/no-control-icon-wrap catches stacked icons and left-hugging dropdown chevrons while passing aligned flex controls and vertical tiles", async () => {
+    const badHtml = join(tmpDir, "control-icon-wrap-bad.html");
+    const goodHtml = join(tmpDir, "control-icon-wrap-good.html");
+
+    const baseCss = `
+  * { box-sizing: border-box; }
+  svg { display: block; vertical-align: middle; }
+  body { margin: 0; padding: 16px; font-family: system-ui, sans-serif; background: #ffffff; color: #161614; font-size: 14px; }
+  .stack { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; }`;
+
+    writeFileSync(
+      badHtml,
+      `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><style>${baseCss}
+  .broken-dropdown { width: 320px; height: 36px; padding: 0 8px; border: 1px solid #c6ccda; border-radius: 6px; background: #e7eaf2; text-align: left; font-size: 12px; color: #1f2430; }
+  .broken-dropdown svg { width: 16px; height: 16px; }
+  .broken-clip { height: 32px; padding: 0 10px; border: 1px solid transparent; border-radius: 6px; background: #c2410c; color: #ffffff; font-size: 12px; }
+  .broken-clip svg { width: 14px; height: 14px; }
+  .left-chevron { display: inline-flex; align-items: center; gap: 4px; width: 320px; height: 36px; padding: 0 8px; border: 1px solid #c6ccda; border-radius: 6px; background: #e7eaf2; text-align: left; font-size: 12px; color: #1f2430; }
+  .left-chevron svg { width: 16px; height: 16px; flex-shrink: 0; }
+</style></head>
+<body>
+  <main class="stack">
+    <button type="button" aria-haspopup="dialog" aria-label="Monitor store" class="broken-dropdown">
+      <span>1477 Middletown</span>
+      <svg viewBox="0 0 24 24"><path d="M7 15l5 5 5-5M7 9l5-5 5 5" stroke="currentColor" fill="none" /></svg>
+    </button>
+    <button type="button" class="broken-clip">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" stroke="currentColor" fill="none" /></svg>
+      <span>Clipping</span>
+    </button>
+    <button type="button" aria-haspopup="dialog" aria-label="District picker" class="left-chevron">
+      <span>Midwest</span>
+      <svg viewBox="0 0 24 24"><path d="M7 15l5 5 5-5M7 9l5-5 5 5" stroke="currentColor" fill="none" /></svg>
+    </button>
+  </main>
+</body>
+</html>`,
+      "utf8",
+    );
+
+    writeFileSync(
+      goodHtml,
+      `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><style>${baseCss}
+  .fixed-dropdown { display: inline-flex; align-items: center; gap: 4px; width: 320px; height: 36px; padding: 0 8px; border: 1px solid #c6ccda; border-radius: 6px; background: #e7eaf2; text-align: left; font-size: 12px; color: #1f2430; }
+  .fixed-dropdown span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .fixed-dropdown svg { width: 16px; height: 16px; flex-shrink: 0; }
+  .fixed-clip { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 32px; padding: 0 10px; border: 1px solid transparent; border-radius: 6px; background: #c2410c; color: #ffffff; font-size: 12px; }
+  .fixed-clip svg { width: 14px; height: 14px; flex-shrink: 0; }
+  .vertical-tile { display: inline-flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 12px; border: 1px solid #c6ccda; border-radius: 8px; background: #ffffff; color: #1f2430; font-size: 12px; }
+  .vertical-tile svg { width: 18px; height: 18px; }
+  .card-btn { display: block; width: 260px; padding: 10px; border: 1px solid #c6ccda; border-radius: 8px; background: #ffffff; color: #1f2430; text-align: left; }
+  .card-btn-head { display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 13px; }
+  .card-btn-head svg { width: 14px; height: 14px; flex-shrink: 0; }
+  .card-btn p { margin: 4px 0 0; font-size: 12px; color: #5f667a; }
+</style></head>
+<body>
+  <main class="stack">
+    <button type="button" aria-haspopup="dialog" aria-label="Monitor store" class="fixed-dropdown">
+      <span>1477 Middletown</span>
+      <svg viewBox="0 0 24 24"><path d="M7 15l5 5 5-5M7 9l5-5 5 5" stroke="currentColor" fill="none" /></svg>
+    </button>
+    <button type="button" class="fixed-clip">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" stroke="currentColor" fill="none" /></svg>
+      <span>Clipping</span>
+    </button>
+    <button type="button" class="vertical-tile">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" stroke="currentColor" fill="none" /></svg>
+      <span>Home</span>
+    </button>
+    <button type="button" class="card-btn">
+      <div class="card-btn-head">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" stroke="currentColor" fill="none" /></svg>
+        <span>Store summary</span>
+      </div>
+      <p>Updated 2 minutes ago</p>
+    </button>
+  </main>
+</body>
+</html>`,
+      "utf8",
+    );
+
+    const args = (file: string) => [
+      "lint",
+      "ui",
+      file,
+      "--profile",
+      "dev-utility",
+      "--viewports",
+      "desktop",
+      "--json",
+      "--strict-public",
+    ];
+
+    const badRes = await runCli(args(badHtml), tmpDir);
+    expect(badRes.code).toBe(1);
+    const badParsed = UiJsonOutputSchema.parse(JSON.parse(badRes.stdout));
+    const hits = badParsed.findings.filter((f) => f.rule === "layout/no-control-icon-wrap");
+    expect(hits.length).toBe(3);
+    expect(
+      hits.some((f) => f.message.includes("Monitor store") && f.message.includes("below")),
+    ).toBe(true);
+    expect(hits.some((f) => f.message.includes("Clipping") && f.message.includes("above"))).toBe(
+      true,
+    );
+    expect(
+      hits.some((f) => f.message.includes("District picker") && f.message.includes("right edge")),
+    ).toBe(true);
+    expect(hits.every((f) => (f.fix_hint ?? "").length > 0)).toBe(true);
+
+    const goodRes = await runCli(args(goodHtml), tmpDir);
+    expect(goodRes.code).toBe(0);
+    const goodParsed = UiJsonOutputSchema.parse(JSON.parse(goodRes.stdout));
+    expect(goodParsed.findings.filter((f) => f.rule === "layout/no-control-icon-wrap")).toEqual([]);
+  }, 25000);
 });

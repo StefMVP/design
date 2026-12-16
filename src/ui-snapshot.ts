@@ -1993,6 +1993,145 @@ export function evaluateDomInPage(cfg: BrowserEvalConfig): unknown {
         ]);
       }
     }
+
+    // 4d-vii. Single-line control icon/label wrapping & bordered dropdown trailing chevron alignment
+    const collectLayoutChildren = (parent: Element): Element[] => {
+      const out: Element[] = [];
+      for (const ch of Array.from(parent.children)) {
+        if (!visible(ch)) continue;
+        if (getComputedStyle(ch).display === "contents") {
+          out.push(...collectLayoutChildren(ch));
+        } else {
+          out.push(ch);
+        }
+      }
+      return out;
+    };
+    const isVisuallyHiddenEl = (el: Element): boolean => {
+      const cs = getComputedStyle(el);
+      if (cs.position === "absolute" || cs.position === "fixed") {
+        const r = el.getBoundingClientRect();
+        if (r.width <= 2 && r.height <= 2) return true;
+        if (cs.clip === "rect(0px, 0px, 0px, 0px)" || cs.clipPath === "inset(50%)") return true;
+      }
+      return false;
+    };
+    for (const ctrl of document.querySelectorAll(
+      'button, a[role="button"], [role="combobox"], [role="tab"]',
+    )) {
+      if (!visible(ctrl)) continue;
+      if (ctrl.closest('[data-allow-control-icon-wrap="true"]')) continue;
+      const ctrlRect = ctrl.getBoundingClientRect();
+      if (ctrlRect.width < 24 || ctrlRect.height < 16) continue;
+      const ctrlCs = getComputedStyle(ctrl);
+      const isFlex = ctrlCs.display === "flex" || ctrlCs.display === "inline-flex";
+      const isGrid = ctrlCs.display === "grid" || ctrlCs.display === "inline-grid";
+      if (
+        isFlex &&
+        (ctrlCs.flexDirection === "column" || ctrlCs.flexDirection === "column-reverse")
+      ) {
+        continue;
+      }
+      if (isGrid && ctrlCs.gridTemplateRows.trim().split(/\s+/).filter(Boolean).length >= 2) {
+        continue;
+      }
+
+      const layoutChildren = collectLayoutChildren(ctrl);
+      const directIcons: { el: Element; rect: DOMRect }[] = [];
+      for (const ch of layoutChildren) {
+        if (ch.tagName.toLowerCase() !== "svg") continue;
+        const chCs = getComputedStyle(ch);
+        if (chCs.position === "absolute" || chCs.position === "fixed") continue;
+        const r = ch.getBoundingClientRect();
+        if (r.width >= 6 && r.width <= 32 && r.height >= 6 && r.height <= 32) {
+          directIcons.push({ el: ch, rect: r });
+        }
+      }
+      if (directIcons.length === 0) continue;
+
+      const textNodes: { node: Text; rect: DOMRect }[] = [];
+      const walker = document.createTreeWalker(ctrl, NodeFilter.SHOW_TEXT);
+      let current = walker.nextNode();
+      while (current) {
+        const txt = current as Text;
+        if ((txt.nodeValue ?? "").trim().length > 0) {
+          const parentEl = txt.parentElement;
+          if (
+            parentEl &&
+            !parentEl.closest("svg, script, style") &&
+            visible(parentEl) &&
+            !isVisuallyHiddenEl(parentEl)
+          ) {
+            const pCs = getComputedStyle(parentEl);
+            if (pCs.position !== "absolute" && pCs.position !== "fixed") {
+              const range = document.createRange();
+              range.selectNodeContents(txt);
+              const r = range.getBoundingClientRect();
+              if (r.width > 1 && r.height > 1) {
+                textNodes.push({ node: txt, rect: r });
+              }
+            }
+          }
+        }
+        current = walker.nextNode();
+      }
+      if (textNodes.length === 0) continue;
+
+      const textTop = Math.min(...textNodes.map((t) => t.rect.top));
+      const textBottom = Math.max(...textNodes.map((t) => t.rect.bottom));
+      let reportedControl = false;
+      for (const icon of directIcons) {
+        if (icon.rect.top >= textBottom - 2 || textTop >= icon.rect.bottom - 2) {
+          const where = icon.rect.top >= textBottom - 2 ? "below" : "above";
+          faults.push([
+            "layout/no-control-icon-wrap",
+            `control ${labelFor(ctrl)} ${shortTagSel(ctrl)} stacks its <svg> icon ${where} its label (display: ${ctrlCs.display}; svg y=${Math.round(icon.rect.top)}..${Math.round(icon.rect.bottom)} vs text y=${Math.round(textTop)}..${Math.round(textBottom)}); use display: inline-flex; align-items: center so the icon stays on the same row`,
+          ]);
+          reportedControl = true;
+          break;
+        }
+      }
+      if (reportedControl) continue;
+
+      // Bordered dropdown / combobox triggers should pin trailing chevrons to the far right
+      const isDropdownTrigger =
+        ctrl.hasAttribute("aria-haspopup") || ctrl.getAttribute("role") === "combobox";
+      if (!isDropdownTrigger || ctrlRect.width < 160 || ctrlRect.height > 56) continue;
+      const bTop = Number.parseFloat(ctrlCs.borderTopWidth) || 0;
+      const bBottom = Number.parseFloat(ctrlCs.borderBottomWidth) || 0;
+      const bLeft = Number.parseFloat(ctrlCs.borderLeftWidth) || 0;
+      const bRight = Number.parseFloat(ctrlCs.borderRightWidth) || 0;
+      const hasFullBorder =
+        bTop >= 0.5 &&
+        bBottom >= 0.5 &&
+        bLeft >= 0.5 &&
+        bRight >= 0.5 &&
+        !isTransparentColor(ctrlCs.borderTopColor) &&
+        !isTransparentColor(ctrlCs.borderBottomColor) &&
+        !isTransparentColor(ctrlCs.borderLeftColor) &&
+        !isTransparentColor(ctrlCs.borderRightColor);
+      if (!hasFullBorder) continue;
+      if (ctrlCs.justifyContent === "center" || ctrlCs.textAlign === "center") continue;
+
+      const lastIcon = directIcons[directIcons.length - 1];
+      if (!lastIcon) continue;
+      const followsAllText = textNodes.every((t) =>
+        Boolean(t.node.compareDocumentPosition(lastIcon.el) & Node.DOCUMENT_POSITION_FOLLOWING),
+      );
+      if (!followsAllText) continue;
+      const padRight = Number.parseFloat(ctrlCs.paddingRight) || 0;
+      const trailingGap = ctrlRect.right - lastIcon.rect.right;
+      const maxAllowedGap = Math.max(24, padRight + bRight + 14);
+      if (
+        trailingGap > maxAllowedGap &&
+        lastIcon.rect.right < ctrlRect.left + ctrlRect.width * 0.85
+      ) {
+        faults.push([
+          "layout/no-control-icon-wrap",
+          `dropdown trigger ${labelFor(ctrl)} ${shortTagSel(ctrl)} leaves its trailing <svg> chevron ${Math.round(trailingGap)}px from the right edge (trigger width ${Math.round(ctrlRect.width)}px); give the label flex: 1 or justify-content: space-between so the chevron aligns to the far right`,
+        ]);
+      }
+    }
   }
 
   // 4e. Mobile dialog/sheet navbar slice and right-aligned action bar check
