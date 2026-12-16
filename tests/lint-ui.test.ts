@@ -345,6 +345,8 @@ describe("design lint ui (real Chromium)", () => {
   body { margin: 0; font-family: system-ui, sans-serif; background: #fff; color: #161614; font-size: 14px; }
   header { height: 52px; display: flex; align-items: center; padding: 0 16px; border-bottom: 1px solid #d4d0c5; }
   .brand-logo svg { height: 24px; width: 100px; display: block; }
+  nav a { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; margin-left: 16px; color: #161614; }
+  .nav-icon { height: 16px; width: 16px; }
   .toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 16px; }
   .toolbar > div { height: 28px; display: flex; align-items: center; }
 </style></head>
@@ -353,6 +355,9 @@ describe("design lint ui (real Chromium)", () => {
     <a class="brand-logo" href="#">
       <svg viewBox="0 0 100 24"><rect x="2" y="2" width="96" height="20" fill="#161614" /></svg>
     </a>
+    <nav aria-label="Main">
+      <a href="#reviews"><svg class="nav-icon" viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="20" fill="#161614" /></svg>Reviews</a>
+    </nav>
   </header>
   <main>
     <div class="toolbar">

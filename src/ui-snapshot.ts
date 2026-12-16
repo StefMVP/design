@@ -905,9 +905,12 @@ export function evaluateDomInPage(cfg: BrowserEvalConfig): unknown {
     const alt = (el.getAttribute("alt") ?? "").toLowerCase();
     const cls = (typeof el.className === "string" ? el.className : "").toLowerCase();
     const src = (el.getAttribute("src") ?? "").toLowerCase();
-    const isLogo =
-      Boolean(el.closest(".brand, .brand-logo, .logo, a")) ||
+    const namedLogo =
+      Boolean(el.closest(".brand, .brand-logo, .logo")) ||
       /logo|brand|wordmark/.test(`${alt} ${cls} ${src}`);
+    // An icon in a nav link (calendar next to "Reviews") is not the brand mark.
+    const navIcon = Boolean(el.closest("nav a"));
+    const isLogo = namedLogo || (Boolean(el.closest("a")) && !navIcon);
     if (!isLogo) continue;
     if (el.tagName.toLowerCase() === "svg") {
       const svg = el as SVGSVGElement;
