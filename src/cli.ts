@@ -567,6 +567,14 @@ function hasErrors(findings: readonly Finding[]): boolean {
   return findings.some((f) => f.severity === "error");
 }
 
+// Wait until the kernel has the bytes: process.exit() right after a plain write to a
+// pipe dropped everything past 128 KiB, so `design lint ui ... --json | ...` got cut-off JSON.
+function writeStdout(text: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    process.stdout.write(text, (err) => (err ? reject(err) : resolve()));
+  });
+}
+
 async function main(): Promise<void> {
   let command: CliCommand;
   try {
@@ -581,7 +589,7 @@ async function main(): Promise<void> {
   try {
     switch (command.kind) {
       case "help": {
-        process.stdout.write(HELP_TEXT);
+        await writeStdout(HELP_TEXT);
         process.exit(0);
         break;
       }
@@ -599,9 +607,9 @@ async function main(): Promise<void> {
           strictPublic: command.strictPublic,
         });
         if (command.json) {
-          process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+          await writeStdout(`${JSON.stringify(res, null, 2)}\n`);
         } else {
-          process.stdout.write(formatFindingsText(`${res.target} [${res.profile}]`, res.findings));
+          await writeStdout(formatFindingsText(`${res.target} [${res.profile}]`, res.findings));
         }
         process.exit(hasErrors(res.findings) ? 1 : 0);
         break;
@@ -619,10 +627,10 @@ async function main(): Promise<void> {
         );
         if (command.json) {
           const payload = results.length === 1 ? results[0] : { results };
-          process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
+          await writeStdout(`${JSON.stringify(payload, null, 2)}\n`);
         } else {
           for (const res of results) {
-            process.stdout.write(formatFindingsText(res.file, res.findings));
+            await writeStdout(formatFindingsText(res.file, res.findings));
           }
         }
         process.exit(results.some((r) => hasErrors(r.findings)) ? 1 : 0);
@@ -636,9 +644,9 @@ async function main(): Promise<void> {
           strictPublic: command.strictPublic,
         });
         if (command.json) {
-          process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+          await writeStdout(`${JSON.stringify(res, null, 2)}\n`);
         } else {
-          process.stdout.write(formatFindingsText(`${res.file} [${res.profile}]`, res.findings));
+          await writeStdout(formatFindingsText(`${res.file} [${res.profile}]`, res.findings));
         }
         process.exit(hasErrors(res.findings) ? 1 : 0);
         break;
@@ -656,16 +664,16 @@ async function main(): Promise<void> {
           strictPublic: command.strictPublic,
         });
         if (command.json) {
-          process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+          await writeStdout(`${JSON.stringify(res, null, 2)}\n`);
         } else {
           const sidecarSuffix =
             res.sidecar_images.length > 0 ? `, sidecar_images=${res.sidecar_images.length}` : "";
-          process.stdout.write(
+          await writeStdout(
             `Built ${res.out} (profile=${res.profile}, stylesheet=${res.stylesheet_source}, images=${res.embedded_images}${sidecarSuffix})\n`,
           );
-          process.stdout.write(`Folio: ${res.folio_url}\n`);
+          await writeStdout(`Folio: ${res.folio_url}\n`);
           if (res.lint_ran) {
-            process.stdout.write(formatFindingsText(`${res.out} [technical-report]`, res.findings));
+            await writeStdout(formatFindingsText(`${res.out} [technical-report]`, res.findings));
           }
         }
         process.exit(res.lint_ran && hasErrors(res.findings) ? 1 : 0);
@@ -684,9 +692,9 @@ async function main(): Promise<void> {
           strictPublic: command.strictPublic,
         });
         if (command.json) {
-          process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+          await writeStdout(`${JSON.stringify(res, null, 2)}\n`);
         } else {
-          process.stdout.write(formatAuditText(res));
+          await writeStdout(formatAuditText(res));
         }
         process.exit(command.failOnError && res.rollup.error_count > 0 ? 1 : 0);
         break;
@@ -703,16 +711,16 @@ async function main(): Promise<void> {
           strictPublic: command.strictPublic,
         });
         if (command.json) {
-          process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+          await writeStdout(`${JSON.stringify(res, null, 2)}\n`);
         } else {
-          process.stdout.write(
+          await writeStdout(
             `Captured ${res.frames.length} frame(s) in ${res.out_dir}${res.board_html ? ` (board=${res.board_html})` : ""}\n`,
           );
           for (const f of res.frames) {
             const annSuffix = f.annotated_png ? ` (annotated=${f.annotated_png})` : "";
-            process.stdout.write(`  - ${f.id} (${f.width}x${f.height}): ${f.png}${annSuffix}\n`);
+            await writeStdout(`  - ${f.id} (${f.width}x${f.height}): ${f.png}${annSuffix}\n`);
             if (res.lint_ran && f.findings.length > 0) {
-              process.stdout.write(formatFindingsText(`frame:${f.id}`, f.findings));
+              await writeStdout(formatFindingsText(`frame:${f.id}`, f.findings));
             }
           }
         }
@@ -729,9 +737,9 @@ async function main(): Promise<void> {
           strictPublic: command.strictPublic,
         });
         if (command.json) {
-          process.stdout.write(`${JSON.stringify(out, null, 2)}\n`);
+          await writeStdout(`${JSON.stringify(out, null, 2)}\n`);
         } else {
-          process.stdout.write(formatContextText(out));
+          await writeStdout(formatContextText(out));
         }
         process.exit(0);
         break;
@@ -743,11 +751,11 @@ async function main(): Promise<void> {
           cwd,
         });
         if (command.json) {
-          process.stdout.write(`${JSON.stringify(out, null, 2)}\n`);
+          await writeStdout(`${JSON.stringify(out, null, 2)}\n`);
         } else {
-          process.stdout.write(`Captured ${out.files.length} file(s) in ${out.out_dir}:\n`);
+          await writeStdout(`Captured ${out.files.length} file(s) in ${out.out_dir}:\n`);
           for (const f of out.files) {
-            process.stdout.write(`  - ${f}\n`);
+            await writeStdout(`  - ${f}\n`);
           }
         }
         process.exit(0);
@@ -762,9 +770,9 @@ async function main(): Promise<void> {
           skipPlayback: command.skipPlayback,
         });
         if (command.json) {
-          process.stdout.write(`${JSON.stringify(out, null, 2)}\n`);
+          await writeStdout(`${JSON.stringify(out, null, 2)}\n`);
         } else {
-          process.stdout.write(formatVerifyVideoText(out));
+          await writeStdout(formatVerifyVideoText(out));
         }
         process.exit(out.ok ? 0 : 1);
         break;
