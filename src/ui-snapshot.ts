@@ -606,6 +606,173 @@ export function evaluateDomInPage(cfg: BrowserEvalConfig): unknown {
     }
   }
 
+  // 4b3-i. Interactive table column stability (all viewports, all profiles).
+  // For tables with >= 4 columns and toggle/select columns (>= 2 rows each):
+  // (a) toggle centers in one column must not drift > 2px across rows (an inline badge
+  //     pushed one row's checkbox sideways);
+  // (b) probe: when some cells of an interactive column carry extra inline content
+  //     (badge, tag, spinner, text) and others do not, hide that content for one
+  //     layout pass. If any column moves/resizes or a control moves by > 1px, the
+  //     columns bounce when that content toggles. The DOM is restored immediately.
+  {
+    const stableRule = "layout/unstable-table-columns";
+    const toggleSel =
+      'input[type="checkbox"], input[type="radio"], [role="checkbox"], [role="switch"], [role="radio"], button[aria-pressed]';
+    const controlSel = `${toggleSel}, select`;
+    const label = (el: Node | null | undefined, fallback: string): string => {
+      const txt = (el instanceof HTMLElement ? el.innerText : (el?.textContent ?? ""))
+        .replace(/\s+/g, " ")
+        .trim();
+      return txt ? txt.slice(0, 28) : fallback;
+    };
+    const stableMsgs: string[] = [];
+    for (const table of document.querySelectorAll("table")) {
+      if (!visible(table) || table.closest('[data-allow-column-shift="true"]')) continue;
+      const bodyRows = [...table.querySelectorAll(":scope > tbody > tr")].filter(
+        (r): r is HTMLTableRowElement => r instanceof HTMLTableRowElement && visible(r),
+      );
+      if (bodyRows.length < 2) continue;
+      const colCells = new Map<number, HTMLTableCellElement[]>();
+      let colCount = 0;
+      for (const row of bodyRows) {
+        let ci = 0;
+        for (const cell of Array.from(row.cells)) {
+          if (cell.colSpan === 1) colCells.set(ci, [...(colCells.get(ci) ?? []), cell]);
+          ci += cell.colSpan;
+        }
+        colCount = Math.max(colCount, ci);
+      }
+      if (colCount < 4) continue;
+      const headRow = table.tHead?.rows[table.tHead.rows.length - 1];
+      const headCells: HTMLTableCellElement[] = [];
+      if (headRow) {
+        for (const cell of Array.from(headRow.cells)) {
+          for (let k = 0; k < cell.colSpan; k += 1) headCells.push(cell);
+        }
+      }
+      const colName = (ci: number): string => label(headCells[ci], `column ${ci + 1}`);
+      const tableName = `table (${colCount} cols, table-layout: ${getComputedStyle(table).tableLayout})`;
+      const singleControl = (cell: Element, sel: string): Element | null => {
+        const found = [...cell.querySelectorAll(sel)].filter(visible);
+        return found.length === 1 ? (found[0] ?? null) : null;
+      };
+      // Visible content in the cell that is not the control or one of its ancestors.
+      const extrasOf = (cell: Element, ctl: Element): (Element | Text)[] => {
+        const extras: (Element | Text)[] = [];
+        for (let node: Element = ctl; node !== cell && node.parentElement; ) {
+          const parent: Element = node.parentElement;
+          for (const sib of Array.from(parent.childNodes)) {
+            if (sib === node) continue;
+            if (sib instanceof Text && (sib.textContent ?? "").trim()) extras.push(sib);
+            else if (sib instanceof Element && visible(sib)) extras.push(sib);
+          }
+          node = parent;
+        }
+        return extras;
+      };
+      const tableLeft = (): number => table.getBoundingClientRect().left;
+      const colBoxes = (): { left: number; width: number }[] => {
+        const tl = tableLeft();
+        return headCells.map((c) => {
+          const r = c.getBoundingClientRect();
+          return { left: r.left - tl, width: r.width };
+        });
+      };
+      const centerX = (el: Element): number => {
+        const r = el.getBoundingClientRect();
+        return r.left + r.width / 2 - tableLeft();
+      };
+
+      for (const [ci, cells] of [...colCells.entries()].sort((a, b) => a[0] - b[0])) {
+        const entries = cells
+          .map((cell) => ({ cell, ctl: singleControl(cell, controlSel) }))
+          .filter((e): e is { cell: HTMLTableCellElement; ctl: Element } => e.ctl !== null);
+        if (entries.length < 2) continue;
+
+        // (a) Toggle center drift across rows (same toggle kind only).
+        const byKind = new Map<string, { x: number; row: string }[]>();
+        for (const { cell, ctl } of entries) {
+          if (!ctl.matches(toggleSel)) continue;
+          const kind = `${ctl.tagName}|${ctl.getAttribute("role") ?? ""}|${ctl.getAttribute("type") ?? ""}`;
+          const row = label(cell.parentElement?.querySelector("td, th"), "row");
+          byKind.set(kind, [...(byKind.get(kind) ?? []), { x: centerX(ctl), row }]);
+        }
+        for (const points of byKind.values()) {
+          if (points.length < 2) continue;
+          const sorted = [...points].sort((a, b) => a.x - b.x);
+          const lo = sorted[0];
+          const hi = sorted[sorted.length - 1];
+          if (!lo || !hi || hi.x - lo.x <= 2) continue;
+          stableMsgs.push(
+            `${tableName} column "${colName(ci)}": control center X drifts ${Math.round(hi.x - lo.x)}px across rows (row "${lo.row}" at ${Math.round(lo.x)}px vs row "${hi.row}" at ${Math.round(hi.x)}px); inline content pushes the control sideways`,
+          );
+        }
+
+        // (b) Conditional-content probe.
+        const withExtras = entries
+          .map((e) => ({ ...e, extras: extrasOf(e.cell, e.ctl) }))
+          .filter((e) => e.extras.length > 0);
+        if (withExtras.length === 0 || withExtras.length === entries.length) continue;
+        const colsBefore = colBoxes();
+        const ctlBefore = withExtras.map((e) => centerX(e.ctl));
+        const restores: (() => void)[] = [];
+        for (const { extras } of withExtras) {
+          for (const node of extras) {
+            if (node instanceof Text) {
+              const data = node.data;
+              node.data = "";
+              restores.push(() => {
+                node.data = data;
+              });
+            } else if (node instanceof HTMLElement || node instanceof SVGElement) {
+              const prev = node.style.getPropertyValue("display");
+              const prio = node.style.getPropertyPriority("display");
+              node.style.setProperty("display", "none", "important");
+              restores.push(() => {
+                if (prev) node.style.setProperty("display", prev, prio);
+                else node.style.removeProperty("display");
+              });
+            }
+          }
+        }
+        let colsAfter: { left: number; width: number }[] = [];
+        let ctlAfter: number[] = [];
+        try {
+          colsAfter = colBoxes();
+          ctlAfter = withExtras.map((e) => centerX(e.ctl));
+        } finally {
+          for (const restore of restores.reverse()) restore();
+        }
+        const shifted: string[] = [];
+        colsBefore.forEach((b, k) => {
+          const a = colsAfter[k];
+          if (!a || (k > 0 && headCells[k] === headCells[k - 1])) return;
+          const dl = b.left - a.left;
+          const dw = b.width - a.width;
+          if (Math.abs(dl) > 1 || Math.abs(dw) > 1) {
+            shifted.push(
+              `"${colName(k)}" ${Math.abs(dw) > 1 ? `width ${dw > 0 ? "+" : ""}${Math.round(dw)}px` : ""}${Math.abs(dw) > 1 && Math.abs(dl) > 1 ? ", " : ""}${Math.abs(dl) > 1 ? `left ${dl > 0 ? "+" : ""}${Math.round(dl)}px` : ""}`,
+            );
+          }
+        });
+        const maxCtlShift = ctlBefore.reduce(
+          (acc, x, k) => Math.max(acc, Math.abs(x - (ctlAfter[k] ?? x))),
+          0,
+        );
+        if (shifted.length === 0 && maxCtlShift <= 1) continue;
+        const sample = label(withExtras[0]?.extras[0], "text");
+        const parts = [
+          shifted.length > 0 ? `columns ${shifted.slice(0, 4).join("; ")}` : "",
+          maxCtlShift > 1 ? `controls shift ${Math.round(maxCtlShift)}px sideways` : "",
+        ].filter(Boolean);
+        stableMsgs.push(
+          `${tableName} column "${colName(ci)}": inline content (e.g. "${sample}") in ${withExtras.length} of ${entries.length} rows bounces layout when it toggles (with vs without it): ${parts.join("; ")}`,
+        );
+      }
+    }
+    for (const msg of stableMsgs.slice(0, 6)) faults.push([stableRule, msg]);
+  }
+
   // 4b3-ii. Table cell inline control wrapping (catches multi-digit row numbers / pills wrapping row controls onto 2+ lines)
   if (!isMobile) {
     const scopeRoot = document.querySelector("main") ?? document.body;
@@ -2468,4 +2635,126 @@ export function evaluateDomInPage(cfg: BrowserEvalConfig): unknown {
     images,
     videos,
   };
+}
+
+// Layout geometry for `design audit` state transitions (layout/no-column-bounce).
+// Captured before and after a state's actions on the same page, then compared by
+// diffLayoutGeometry in ui-rules.ts. Self-contained: runs inside page.evaluate.
+export function captureLayoutGeometryInPage(): unknown {
+  const toggleSel =
+    'input[type="checkbox"], input[type="radio"], [role="checkbox"], [role="switch"], [role="radio"], button[aria-pressed]';
+  const controlSel =
+    'input:not([type="hidden"]), select, textarea, button, [role="checkbox"], [role="switch"], [role="radio"], [role="combobox"]';
+  const visible = (el: Element): boolean => {
+    const r = el.getBoundingClientRect();
+    if (r.width <= 1 || r.height <= 1) return false;
+    const cs = getComputedStyle(el);
+    return cs.visibility !== "hidden" && cs.display !== "none";
+  };
+  const norm = (s: string | null | undefined): string =>
+    (s ?? "").replace(/\s+/g, " ").trim().slice(0, 40);
+  const controlId = (el: Element): string =>
+    `${el.tagName.toLowerCase()}:${norm(el.getAttribute("aria-label") || el.id || el.getAttribute("name") || el.getAttribute("role") || el.getAttribute("type"))}`;
+  const controlsOf = (root: Element): Element[] =>
+    [...root.querySelectorAll(controlSel)].filter(visible);
+  const uniqueKey = (counts: Map<string, number>, base: string): string => {
+    const n = (counts.get(base) ?? 0) + 1;
+    counts.set(base, n);
+    return n > 1 ? `${base}#${n}` : base;
+  };
+
+  const tables: unknown[] = [];
+  const tableKeys = new Map<string, number>();
+  for (const table of document.querySelectorAll("table")) {
+    if (!visible(table) || table.closest('[data-allow-column-shift="true"]')) continue;
+    const headRow =
+      table.tHead?.rows[table.tHead.rows.length - 1] ??
+      [...table.rows].find((r) => r.querySelector("th"));
+    if (!headRow) continue;
+    const tr = table.getBoundingClientRect();
+    const columns = [...headRow.cells].map((c) => {
+      const r = c.getBoundingClientRect();
+      return { label: norm(c.innerText), left: r.left - tr.left, width: r.width };
+    });
+    const ctxEl = table.parentElement?.closest(
+      '[id], [aria-label], [role="dialog"], dialog, section',
+    );
+    const ctxLabel = ctxEl?.getAttribute("aria-label");
+    const context = ctxEl
+      ? `${ctxEl.tagName.toLowerCase()}${ctxEl.id ? `#${ctxEl.id}` : ""}${ctxLabel ? `[${norm(ctxLabel)}]` : ""}`
+      : "";
+    const signature = `${columns.length}:${columns.map((c) => c.label).join("|")}`;
+    const rowKeys = new Map<string, number>();
+    const rows = [...table.querySelectorAll(":scope > tbody > tr")]
+      .filter((r): r is HTMLTableRowElement => r instanceof HTMLTableRowElement && visible(r))
+      .map((row) => {
+        const rr = row.getBoundingClientRect();
+        const base = norm(
+          row.id ||
+            row.dataset.key ||
+            row.dataset.id ||
+            [...row.cells].map((c) => norm(c.innerText)).find(Boolean),
+        );
+        const controls: { col: number; id: string; cx: number; cy: number }[] = [];
+        let ci = 0;
+        for (const cell of [...row.cells]) {
+          const found = controlsOf(cell);
+          const ctl = found.length === 1 ? found[0] : undefined;
+          if (ctl && cell.colSpan === 1) {
+            const r = ctl.getBoundingClientRect();
+            controls.push({
+              col: ci,
+              id: controlId(ctl),
+              cx: r.left + r.width / 2 - tr.left,
+              cy: r.top + r.height / 2 - rr.top,
+            });
+          }
+          ci += cell.colSpan;
+        }
+        return {
+          key: uniqueKey(rowKeys, base || "row"),
+          height: rr.height,
+          controlSig: controlsOf(row).map(controlId).join(","),
+          controls,
+        };
+      });
+    tables.push({
+      key: uniqueKey(tableKeys, `${context}::${signature}`),
+      label: columns
+        .map((c) => c.label)
+        .filter(Boolean)
+        .slice(0, 4)
+        .join(" | "),
+      tableLayout: getComputedStyle(table).tableLayout,
+      width: tr.width,
+      columns,
+      rows,
+    });
+  }
+
+  // Identifiable control rows and cards outside tables (e.g. checklist rows, settings cards).
+  const groups: unknown[] = [];
+  const groupKeys = new Map<string, number>();
+  for (const el of document.querySelectorAll("[id], [data-testid], [data-item], [data-key]")) {
+    if (el.closest("table") || el.closest('[data-allow-column-shift="true"]')) continue;
+    if (el.matches(controlSel) || !visible(el)) continue;
+    const controls = controlsOf(el);
+    const r = el.getBoundingClientRect();
+    if (r.height > 320) continue;
+    const attr =
+      (el.id && `#${el.id}`) ||
+      (el.getAttribute("data-testid") && `[data-testid=${el.getAttribute("data-testid")}]`) ||
+      (el.getAttribute("data-item") && `[data-item=${el.getAttribute("data-item")}]`) ||
+      `[data-key=${el.getAttribute("data-key")}]`;
+    groups.push({
+      key: uniqueKey(groupKeys, `${el.tagName.toLowerCase()}${attr}`),
+      width: r.width,
+      height: r.height,
+      toggles: controls.filter((c) => c.matches(toggleSel)).map(controlId),
+      controls: controls.map(controlId),
+      expanded: Boolean(el.querySelector('[aria-expanded="true"], details[open]')),
+    });
+  }
+
+  return { page: `${location.origin}${location.pathname}`, tables, groups };
 }

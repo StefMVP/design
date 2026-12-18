@@ -13,8 +13,19 @@ import {
   type Finding,
   type ViewportPreset,
 } from "./schemas.ts";
-import { collectViewportFindings, RawBrowserEvalSchema } from "./ui-rules.ts";
-import { buildBrowserEvalConfig, evaluateDomInPage } from "./ui-snapshot.ts";
+import {
+  COLUMN_BOUNCE_RULE,
+  collectViewportFindings,
+  diffLayoutGeometry,
+  LayoutGeometrySchema,
+  RawBrowserEvalSchema,
+  RULE_FIX_HINTS,
+} from "./ui-rules.ts";
+import {
+  buildBrowserEvalConfig,
+  captureLayoutGeometryInPage,
+  evaluateDomInPage,
+} from "./ui-snapshot.ts";
 
 export const AuditTelemetrySchema = z.object({
   fontFamilies: z.record(z.string(), z.number().int().nonnegative()),
@@ -725,6 +736,8 @@ interface AuditTask {
   readonly postWaitSelector?: string;
   readonly waitMs: number;
   readonly actions: readonly AuditAction[];
+  /** State actions run after `actions`; layout geometry is compared across them. */
+  readonly stateActions: readonly AuditAction[];
   readonly profileOverride?: string;
   readonly ignoreRules: readonly string[];
 }
@@ -820,6 +833,7 @@ export async function runAudit(options: {
           preWaitSelector: route.wait_selector,
           waitMs: route.wait_ms ?? manifest.wait_ms,
           actions: routeActions,
+          stateActions: [],
           profileOverride: route.profile,
           ignoreRules: routeIgnoreRules,
         });
@@ -837,6 +851,7 @@ export async function runAudit(options: {
             preWaitSelector: route.wait_selector,
             waitMs: route.wait_ms ?? manifest.wait_ms,
             actions: routeActions,
+            stateActions: [],
             profileOverride: route.profile,
             ignoreRules: routeIgnoreRules,
           });
@@ -855,7 +870,8 @@ export async function runAudit(options: {
             preWaitSelector: route.wait_selector,
             postWaitSelector: state.wait_selector,
             waitMs: state.wait_ms ?? route.wait_ms ?? manifest.wait_ms,
-            actions: [...routeActions, ...state.actions],
+            actions: routeActions,
+            stateActions: state.actions,
             profileOverride: state.profile ?? route.profile,
             ignoreRules: mergedIgnore,
           });
@@ -944,21 +960,37 @@ export async function runAudit(options: {
           }
 
           const viewportTag = `[${task.viewport} ${dims.width}x${dims.height}] `;
-          const actionFindings =
-            task.actions.length > 0
-              ? await executeAuditActions({
-                  page,
-                  actions: task.actions,
-                  fileLabel: task.routeName,
-                  viewportTag,
-                })
-              : [];
+          const runActions = (actions: readonly AuditAction[]): Promise<Finding[]> =>
+            executeAuditActions({ page, actions, fileLabel: task.routeName, viewportTag });
+          const actionFindings = task.actions.length > 0 ? await runActions(task.actions) : [];
+          const geometryBefore =
+            task.stateActions.length > 0
+              ? LayoutGeometrySchema.parse(await page.evaluate(captureLayoutGeometryInPage))
+              : null;
+          if (task.stateActions.length > 0) {
+            actionFindings.push(...(await runActions(task.stateActions)));
+          }
 
           if (task.postWaitSelector) {
             await page.waitForSelector(task.postWaitSelector, { timeout: 10000 }).catch(() => {});
           }
           if (task.waitMs > 0) {
             await page.waitForTimeout(task.waitMs);
+          }
+          if (geometryBefore) {
+            const geometryAfter = LayoutGeometrySchema.parse(
+              await page.evaluate(captureLayoutGeometryInPage),
+            );
+            for (const message of diffLayoutGeometry(geometryBefore, geometryAfter)) {
+              actionFindings.push({
+                severity: "error",
+                rule: COLUMN_BOUNCE_RULE,
+                file: task.routeName,
+                line: 0,
+                message: `${viewportTag}${message} after state actions`,
+                fix_hint: RULE_FIX_HINTS[COLUMN_BOUNCE_RULE],
+              });
+            }
           }
 
           await page.screenshot({ path: task.screenshotPath, fullPage: false });

@@ -21,6 +21,7 @@ export const VIEWPORT_SCOPED_RULES = new Set([
   "layout/no-filter-pileup",
   "layout/no-desktop-table-overflow",
   "layout/no-table-cell-control-wrap",
+  "layout/unstable-table-columns",
   "layout/table-action-alignment",
   "layout/no-placeholder-clip",
   "layout/no-sibling-overlap",
@@ -40,13 +41,17 @@ export const VIEWPORT_SCOPED_RULES = new Set([
   "mobile/sheet-navbar-slice",
 ]);
 
-const RULE_FIX_HINTS: Readonly<Record<string, string>> = {
+export const RULE_FIX_HINTS: Readonly<Record<string, string>> = {
   "layout/no-clipped-controls":
     "Allow controls to wrap, apply min-width: 0, or enable overflow-x: auto instead of clipping interactive controls inside overflow-x: hidden/clip containers",
   "layout/hit-target-matches-visual":
     "Make the interactive element (<a> or <button>) fill the entire visual button/cell surface (e.g. display: block/inline-block with full width/height and move padding onto the interactive element instead of its wrapper)",
   "layout/child-squeezed-below-declared":
     "Give the control or text its declared width: size the parent grid/flex track to fit (or use auto/minmax(max-content, ...)), add flex-shrink: 0 / shrink-0 to fixed-size icon buttons, and let headers, pills, and data-nowrap cells fit their text",
+  "layout/unstable-table-columns":
+    'Lock interactive matrix columns: table-layout: fixed with <col> widths, and place conditional badges/tags/spinners in a reserved slot or position: absolute so a toggle never moves columns or controls (opt out with data-allow-column-shift="true")',
+  "layout/no-column-bounce":
+    'Keep table columns, cell controls, and control rows fixed across states: table-layout: fixed with <col> widths, reserved slots for badges/spinners/Saving text, and keep controls mounted (readOnly, not unmounted) while saving (opt out with data-allow-column-shift="true")',
   "layout/no-curved-tab-underline":
     'Set border-radius: 0 on flat bottom-underlined [role="tab"] elements so inherited button rounding does not curve the active underline upward',
   "layout/no-control-icon-wrap":
@@ -72,6 +77,149 @@ const RULE_FIX_HINTS: Readonly<Record<string, string>> = {
   "typography/required-font-family":
     "Apply one of the profile's required_font_families to body and heading elements so fallback or marketing fonts do not bleed into product UI",
 };
+
+const LayoutTableSchema = z.object({
+  key: z.string(),
+  label: z.string(),
+  tableLayout: z.string(),
+  width: z.number(),
+  columns: z.array(z.object({ label: z.string(), left: z.number(), width: z.number() })),
+  rows: z.array(
+    z.object({
+      key: z.string(),
+      height: z.number(),
+      controlSig: z.string(),
+      controls: z.array(
+        z.object({ col: z.number(), id: z.string(), cx: z.number(), cy: z.number() }),
+      ),
+    }),
+  ),
+});
+
+export const LayoutGeometrySchema = z.object({
+  page: z.string(),
+  tables: z.array(LayoutTableSchema),
+  groups: z.array(
+    z.object({
+      key: z.string(),
+      width: z.number(),
+      height: z.number(),
+      controls: z.array(z.string()),
+      toggles: z.array(z.string()),
+      expanded: z.boolean(),
+    }),
+  ),
+});
+export type LayoutGeometry = z.infer<typeof LayoutGeometrySchema>;
+
+export const COLUMN_BOUNCE_RULE = "layout/no-column-bounce";
+const BOUNCE_TOLERANCE_PX = 1;
+
+const signedPx = (n: number): string => `${n > 0 ? "+" : ""}${Math.round(n)}px`;
+
+/**
+ * Compare layout geometry captured before and after a `design audit` state's actions
+ * on the same page. Tables match by context + header signature, rows by key, groups by
+ * id. A table whose own width changed (container resize, scrollbar) is skipped, and a
+ * row or group whose set of controls changed (fields added/removed, expanded) is skipped,
+ * so modals, navigation and progressive disclosure do not report.
+ */
+export function diffLayoutGeometry(before: LayoutGeometry, after: LayoutGeometry): string[] {
+  if (before.page !== after.page) return [];
+  const msgs: string[] = [];
+  const beforeTables = new Map(before.tables.map((t) => [t.key, t]));
+  for (const t of after.tables) {
+    const b = beforeTables.get(t.key);
+    if (!b || Math.abs(b.width - t.width) > BOUNCE_TOLERANCE_PX) continue;
+    const name = `table "${t.label}" (table-layout: ${t.tableLayout})`;
+    const colShifts: string[] = [];
+    t.columns.forEach((col, i) => {
+      const prev = b.columns[i];
+      if (!prev) return;
+      const dl = col.left - prev.left;
+      const dw = col.width - prev.width;
+      if (Math.abs(dl) <= BOUNCE_TOLERANCE_PX && Math.abs(dw) <= BOUNCE_TOLERANCE_PX) return;
+      const parts = [
+        Math.abs(dw) > BOUNCE_TOLERANCE_PX
+          ? `width ${Math.round(prev.width)}→${Math.round(col.width)}px (${signedPx(dw)})`
+          : "",
+        Math.abs(dl) > BOUNCE_TOLERANCE_PX ? `left ${signedPx(dl)}` : "",
+      ].filter(Boolean);
+      colShifts.push(`"${col.label || `column ${i + 1}`}" ${parts.join(", ")}`);
+    });
+    if (colShifts.length > 0) {
+      msgs.push(`${name} columns bounce: ${colShifts.slice(0, 6).join("; ")}`);
+    }
+
+    const beforeRows = new Map(b.rows.map((r) => [r.key, r]));
+    const ctlShifts: string[] = [];
+    const rowShifts: string[] = [];
+    for (const row of t.rows) {
+      const prev = beforeRows.get(row.key);
+      if (!prev || prev.controlSig !== row.controlSig) continue;
+      const dh = row.height - prev.height;
+      if (Math.abs(dh) > BOUNCE_TOLERANCE_PX) {
+        rowShifts.push(`row "${row.key}" ${Math.round(prev.height)}→${Math.round(row.height)}px`);
+      }
+      for (const ctl of row.controls) {
+        const pc = prev.controls.find((c) => c.col === ctl.col && c.id === ctl.id);
+        if (!pc) continue;
+        const dx = ctl.cx - pc.cx;
+        const dy = ctl.cy - pc.cy;
+        if (Math.abs(dx) <= BOUNCE_TOLERANCE_PX && Math.abs(dy) <= BOUNCE_TOLERANCE_PX) continue;
+        const colLabel = t.columns[ctl.col]?.label || `column ${ctl.col + 1}`;
+        const dirs = [
+          Math.abs(dx) > BOUNCE_TOLERANCE_PX ? `x ${signedPx(dx)}` : "",
+          Math.abs(dy) > BOUNCE_TOLERANCE_PX ? `y ${signedPx(dy)}` : "",
+        ].filter(Boolean);
+        ctlShifts.push(`row "${row.key}" "${colLabel}" ${dirs.join(", ")}`);
+      }
+    }
+    if (ctlShifts.length > 0) {
+      msgs.push(
+        `${name} cell controls shift: ${ctlShifts.slice(0, 4).join("; ")}${ctlShifts.length > 4 ? ` (+${ctlShifts.length - 4} more)` : ""}`,
+      );
+    }
+    if (rowShifts.length > 0) {
+      msgs.push(
+        `${name} row height bounces: ${rowShifts.slice(0, 4).join("; ")}${rowShifts.length > 4 ? ` (+${rowShifts.length - 4} more)` : ""}`,
+      );
+    }
+  }
+
+  const beforeGroups = new Map(before.groups.map((g) => [g.key, g]));
+  for (const g of after.groups) {
+    const prev = beforeGroups.get(g.key);
+    if (!prev || prev.expanded || g.expanded || prev.controls.length === 0) continue;
+    const dh = g.height - prev.height;
+    const dw = g.width - prev.width;
+    if (prev.controls.join(",") !== g.controls.join(",")) {
+      // Save/busy state that unmounts the toggles (e.g. a checkbox stack swapped for
+      // a read-only "—") and collapses the row. Progressive disclosure keeps the
+      // toggle that was clicked, so it does not match.
+      const added = g.controls.filter((c) => !prev.controls.includes(c));
+      const lostAllToggles =
+        prev.toggles.length > 0 && prev.toggles.every((t) => !g.toggles.includes(t));
+      if (added.length === 0 && lostAllToggles && dh < -BOUNCE_TOLERANCE_PX) {
+        msgs.push(
+          `control group ${g.key} collapses ${Math.round(prev.height)}→${Math.round(g.height)}px: ${prev.controls.length - g.controls.length} control(s) unmounted, including every toggle (${prev.toggles.slice(0, 3).join(", ")})`,
+        );
+      }
+      continue;
+    }
+    if (Math.abs(dh) <= BOUNCE_TOLERANCE_PX && Math.abs(dw) <= BOUNCE_TOLERANCE_PX) continue;
+    const parts = [
+      Math.abs(dh) > BOUNCE_TOLERANCE_PX
+        ? `height ${Math.round(prev.height)}→${Math.round(g.height)}px`
+        : "",
+      Math.abs(dw) > BOUNCE_TOLERANCE_PX
+        ? `width ${Math.round(prev.width)}→${Math.round(g.width)}px`
+        : "",
+    ].filter(Boolean);
+    msgs.push(`control group ${g.key} bounces with the same controls: ${parts.join(", ")}`);
+  }
+  return msgs.slice(0, 8);
+}
 
 export const RawContrastSampleSchema = z.object({
   text: z.string(),
