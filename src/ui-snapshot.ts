@@ -479,7 +479,7 @@ export function evaluateDomInPage(cfg: BrowserEvalConfig): unknown {
 
       const controls = [
         ...el.querySelectorAll(
-          'button, select, input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]), [role="combobox"], [role="tab"]',
+          'button:not([role="checkbox"]):not([role="radio"]):not([role="switch"]), select, input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]), [role="combobox"], [role="tab"]',
         ),
       ].filter((ctrl) => {
         if (!visible(ctrl)) return false;
@@ -2477,7 +2477,14 @@ export function evaluateDomInPage(cfg: BrowserEvalConfig): unknown {
       }
       const isNavElement = nav.tagName === "NAV" || nav.getAttribute("role") === "navigation";
       const insideMain = Boolean(nav.closest("main"));
-      if (insideMain && r.top > 96 && !isNavElement) {
+      const hasTopHeader = [...document.querySelectorAll('header, nav, [role="navigation"]')].some(
+        (h) => {
+          if (h === nav || !visible(h)) return false;
+          const hr = h.getBoundingClientRect();
+          return hr.top <= 16 && hr.bottom <= 120 && hr.width >= window.innerWidth * 0.5;
+        },
+      );
+      if (insideMain && ((r.top > 96 && !isNavElement) || (r.top > 180 && hasTopHeader))) {
         continue;
       }
       const items = [...nav.querySelectorAll('a, button, [role="link"], [role="menuitem"]')].filter(

@@ -435,6 +435,58 @@ required_font_families = ["Inter", "Plus Jakarta Sans"]
     expect(navRailRes.code).toBe(1);
     const navRailParsed = JSON.parse(navRailRes.stdout) as { findings: { rule: string }[] };
     expect(navRailParsed.findings.some((f) => f.rule === "layout/no-left-sidebar")).toBe(true);
+
+    // Master-detail <nav> record list inside <main> below top nav + page header + tabs + filter bar passes
+    const deepMasterDetailNavPage = join(projDir, "deep-master-detail-nav.html");
+    writeFileSync(
+      deepMasterDetailNavPage,
+      `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: "Inter", system-ui, sans-serif; background: #ffffff; color: #161614; font-size: 14px; }
+  header { height: 56px; padding: 0 20px; display: flex; align-items: center; border-bottom: 1px solid #d4d0c5; }
+  main { padding: 16px; }
+  .hub-head { height: 140px; padding-bottom: 12px; }
+  .layout { display: flex; gap: 16px; }
+  nav.record-list { width: 210px; height: 520px; padding: 10px; border: 1px solid #d4d0c5; border-radius: 8px; display: flex; flex-direction: column; gap: 8px; }
+  nav.record-list a { color: #161614; text-decoration: none; padding: 6px 8px; border-radius: 6px; }
+</style>
+</head>
+<body>
+  <header><h1>Hardware Hub</h1></header>
+  <main>
+    <div class="hub-head"><h2>Deployments</h2></div>
+    <div class="layout">
+      <nav class="record-list" aria-label="Deployments">
+        <a href="#d1">Store 101</a>
+        <a href="#d2">Store 102</a>
+        <a href="#d3">Store 103</a>
+      </nav>
+      <section><p>Deployment details.</p></section>
+    </div>
+  </main>
+</body>
+</html>`,
+      "utf8",
+    );
+    const deepNavRes = await runCli(
+      [
+        "lint",
+        "ui",
+        deepMasterDetailNavPage,
+        "--viewports",
+        "desktop",
+        "--json",
+        "--strict-public",
+      ],
+      projDir,
+    );
+    expect(deepNavRes.code).toBe(0);
+    const deepNavParsed = JSON.parse(deepNavRes.stdout) as { findings: { rule: string }[] };
+    expect(deepNavParsed.findings.some((f) => f.rule === "layout/no-left-sidebar")).toBe(false);
   }, 45_000);
 });
 
@@ -2138,6 +2190,59 @@ url = "radix-form-select.html"
     expect(goodRes.code).toBe(0);
     const goodParsed = JSON.parse(goodRes.stdout) as { findings: { rule: string }[] };
     expect(goodParsed.findings.some((f) => f.rule === "layout/no-filter-pileup")).toBe(false);
+
+    // Step card containing 2 action buttons + 6 Radix role="checkbox" items is not a filter pileup
+    const checklistCardPage = join(fpDir, "checklist-card.html");
+    writeFileSync(
+      checklistCardPage,
+      `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, sans-serif; background: #f4f5f7; color: #1f2430; font-size: 14px; }
+  main { padding: 16px; }
+  .tile { width: 620px; padding: 12px 16px; border: 1px solid #c6ccda; border-radius: 10px; background: #ffffff; }
+  .head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+  .actions { display: flex; gap: 8px; }
+  .actions button { height: 32px; padding: 0 12px; border-radius: 6px; border: 1px solid #c6ccda; background: #ffffff; color: #1f2430; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px 14px; }
+  .chip { display: inline-flex; align-items: center; gap: 6px; }
+  button[role="checkbox"] { width: 24px; height: 24px; border: 1px solid #c6ccda; border-radius: 5px; background: #ffffff; color: #1f2430; }
+</style>
+</head>
+<body>
+  <main>
+    <div class="tile" role="group" aria-label="Onboarding form">
+      <div class="head">
+        <span>Onboarding form</span>
+        <div class="actions">
+          <button type="button">Skip workbook</button>
+          <button type="button">Send form</button>
+        </div>
+      </div>
+      <div class="chips">
+        <div class="chip"><button type="button" role="checkbox" aria-checked="false" disabled>F</button><span>Sent</span></div>
+        <div class="chip"><button type="button" role="checkbox" aria-checked="false" disabled>F</button><span>Opened</span></div>
+        <div class="chip"><button type="button" role="checkbox" aria-checked="false" disabled>F</button><span>Parts complete</span></div>
+        <div class="chip"><button type="button" role="checkbox" aria-checked="false" disabled>F</button><span>Submitted</span></div>
+        <div class="chip"><button type="button" role="checkbox" aria-checked="false" disabled>F</button><span>Transferred</span></div>
+        <div class="chip"><button type="button" role="checkbox" aria-checked="false" disabled>F</button><span>Onboarding call</span></div>
+      </div>
+    </div>
+  </main>
+</body>
+</html>`,
+      "utf8",
+    );
+    const checklistRes = await runCli(
+      ["lint", "ui", checklistCardPage, "--viewports", "desktop", "--json", "--strict-public"],
+      fpDir,
+    );
+    expect(checklistRes.code).toBe(0);
+    const checklistParsed = JSON.parse(checklistRes.stdout) as { findings: { rule: string }[] };
+    expect(checklistParsed.findings.some((f) => f.rule === "layout/no-filter-pileup")).toBe(false);
   }, 30_000);
 
   test("layout/no-desktop-table-overflow flags wide desktop/tablet tables pushed offscreen and passes responsive tables", async () => {
